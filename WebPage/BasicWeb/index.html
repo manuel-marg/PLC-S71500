@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>WebServer Guide</title>
+<script src="jquery-3.7.1.min.js"></script>
+<script src="script.js"></script>
+<script type="application/javascript"></script>
+<style>
+        body {
+            margin:0; 
+            background: #37374D;
+            font-family: Segoe UI, Arial, sans-serif;             
+        }
+        .container {
+            max-width: 600px;
+            margin: auto;
+            background: #101031; 
+            border: 2px solid #00FFB9; 
+            border-radius: 10px; 
+            padding: 10px; 
+            box-shadow: 0 0 10px rgba(0, 55, 255, 0.3); 
+            gap: 10px;
+        }
+        h2 {
+            text-align: center;
+            color:  #00FFB9;
+            font-size: 20px;
+            margin-top: 10px;
+            margin-bottom: 10px;
+        }
+        h3 {
+            color:  #00FFB9;
+            font-size: 16px;
+        }
+        input {
+            background-color: #23233C; 
+            color: #ffffff; 
+            padding: 6px; 
+            border: 1px solid #00FFB9; 
+            border-radius: 4px; 
+            font-size: 14px;
+            width: 100%;
+            height: 15px;
+        }
+        label {
+            background-color: #23233C; 
+            color: #ffffff; 
+            padding: 6px; 
+            border: 1px solid #00FFB9; 
+            border-radius: 4px; 
+            font-size: 14px;
+            width: 100%;
+            height: 15px;
+        }
+        span {            
+            color: #ffffff; 
+            padding: 6px; 
+            font-size: 16px;            
+        }
+        button {
+            background-color: #000028; 
+            color: #FFFFFF; 
+            border: 2px outset #00FFB9; 
+            border-radius: 5px; 
+            padding: 5px 5px; 
+            margin: 5px; 
+            box-shadow: 2px 2px 5px rgba(0, 255, 187, 0.25); 
+            font-weight: bold; 
+            cursor: pointer;
+            height: 30px;
+        }
+        button:active {
+            background-color: #94f8df;
+            transform: scale(0.98);
+            color: #000028;
+        }      
+        .button-group {
+            background-color:#101031; 
+            border: 1px solid #00FFB9; 
+            border-radius: 6px; 
+            padding: 10px;              
+            box-shadow: 2px 2px 5px rgba(0,0,0,0.05);            
+            display: flex;
+            justify-content: space-between;
+            gap: 20px;
+            margin: 10px;            
+        }
+        .button-group button {
+            width: 48%;
+        }
+        .button-group input {
+            width: 48%;
+        }
+        @media (max-width: 600px) {
+            .button-group {
+                flex-direction: column;
+            }
+            .button-group button {
+                width: 100%;
+                margin-bottom: 10px;
+            }
+            .button-group input {
+                width: 100%;
+                margin-bottom: 10px;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h2>Login</h2>
+        <div class="button-group">
+            <input id="username" placeholder="User" type="text"/>
+            <input id="password" placeholder="Password" type="password"/>
+        </div>
+        <div class="button-group">
+            <span style="width: 150px;"> Session Token: </span>
+            <label id="token" placeholder="Token" type="token"></label>
+        </div>
+
+        <div class="button-group">
+            <button onclick="Login()">Login</button>
+            <button onclick="Logout()">Logout</button>
+        </div>
+        <div id="controlPanel" style="background-color:#101031; border: 1px solid  
+        #00FFB9; border-radius: 6px; padding: 15px; margin-bottom: 15px; 
+        box-shadow: 2px 2px 5px rgba(0,0,0,0.05); margin: 10px; ">
+            <h2>PLC Boolean Control</h2>
+            <h3>Tag Name: TagBool </h3>
+            <div class="button-group">
+                <span style="width: 250px;" >Current value:</span>
+                <span id="TagBool" style="width: 80px;">OFF</span>
+                <button onclick="WritePLCVariableBool(true)" >ON</button>
+                <button onclick="WritePLCVariableBool(false)">OFF</button>
+            </div>
+            <div class="button-group">
+                <button onclick="ReadPLCVariableBool()" style="width: 100%;">Read value</button>
+            </div>
+            <h2>PLC Integer Control</h2>
+            <h3>Tag Name: TagInt </h3>
+            <div class="button-group">
+                <span style="width: 200px;">Current value:</span>
+                <span id="TagInt" style="width: 80px;">0</span>
+                <span style="width: 200px;">Desired value:</span>
+                <input id="desiredValueInt" placeholder="0" type="number"/>
+            </div>
+            <div class="button-group">
+                <button onclick="ReadPLCVariableInt()" >Read value</button>
+                <button onclick="WritePLCVariableInt(document.getElementById('desiredValueInt').value)">Write value</button>
+                <button onclick="Add()">+ 1</button>
+                <button onclick="Subtract()">- 1</button>
+            </div>
+            <div class="button-group">
+                <span class="min-label">0</span>
+                <input id="slider" max="100" min="0" oninput="WritePLCVariableInt(this.value)" 
+                style="padding: 6px; border: 1px solid #ccc; border-radius: 4px; font-size: 14px; width: 100%;" type="range"/>
+                <span class="max-label">100</span>
+            </div>
+        </div>
+    </div>
+</body>
+</html>

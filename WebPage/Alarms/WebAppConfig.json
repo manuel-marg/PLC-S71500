@@ -1,0 +1,12 @@
+{
+  "directoriesToIgnoreForUpload": [],
+  "resourcesToIgnoreForUpload": [],
+  "fileExtensionsToIgnoreForUpload": [],
+  "name": "Alarms",
+  "state": 1,
+  "type": 1,
+  "redirect_mode": 0,
+  "default_page": "index.html",
+  "protectedResources": [],
+  "pathToWebAppDirectory": ""
+}

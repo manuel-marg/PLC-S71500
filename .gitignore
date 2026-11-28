@@ -1,0 +1,111 @@
+# =============================================================
+# .gitignore — PLC S71500 / SIMATIC S7 Web App Project
+# =============================================================
+
+# ---------------------------------------------------------------
+# Node.js — Simulador (Simulator/)
+# ---------------------------------------------------------------
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+.pnpm-store/
+package-lock.json
+
+# ---------------------------------------------------------------
+# Archivos de entorno y secretos
+# (nunca subir credenciales del PLC)
+# ---------------------------------------------------------------
+.env
+.env.local
+.env.*.local
+*.env
+secrets.*
+credentials.*
+
+# ---------------------------------------------------------------
+# Archivos multimedia y binarios pesados
+# (grabaciones de audio, videos, etc.)
+# ---------------------------------------------------------------
+*.mp3
+*.mp4
+*.wav
+*.ogg
+*.avi
+*.mkv
+*.mov
+
+# ---------------------------------------------------------------
+# Archivos ZIP / comprimidos generados
+# (empaquetar las WebApps para subir al PLC)
+# ---------------------------------------------------------------
+*.zip
+*.tar.gz
+*.rar
+*.7z
+
+# ---------------------------------------------------------------
+# PDFs de referencia / documentación de fabricante
+# (archivos grandes de Siemens; referenciar externamente)
+# ---------------------------------------------------------------
+*.pdf
+
+# ---------------------------------------------------------------
+# Sistemas operativos
+# ---------------------------------------------------------------
+
+# Windows
+Thumbs.db
+Thumbs.db:encryptable
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+*.lnk
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# Linux
+*~
+
+# ---------------------------------------------------------------
+# Editores e IDEs
+# ---------------------------------------------------------------
+
+# VS Code
+.vscode/
+!.vscode/extensions.json
+
+# JetBrains (WebStorm, etc.)
+.idea/
+*.iml
+
+# ---------------------------------------------------------------
+# Logs y archivos de runtime
+# ---------------------------------------------------------------
+logs/
+*.log
+pids/
+*.pid
+*.seed
+*.pid.lock
+
+# ---------------------------------------------------------------
+# Outputs de build / distribución
+# ---------------------------------------------------------------
+dist/
+build/
+out/
+
+# ---------------------------------------------------------------
+# Archivos temporales
+# ---------------------------------------------------------------
+*.tmp
+*.temp
+*.swp
+*.bak
+*.orig

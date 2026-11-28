@@ -1,0 +1,18 @@
+{
+  "name": "plc-simulator",
+  "version": "1.0.0",
+  "description": "Simula la API JSON‑RPC del Web Server integrado de un PLC Siemens S7‑1200 G2 / S7‑1500 para probar la página Alarms.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "body-parser": "^1.20.2",
+    "cors": "^2.8.5",
+    "express": "^4.18.2",
+    "node-uuid": "^1.4.8",
+    "uuid": "^14.0.3"
+  }
+}

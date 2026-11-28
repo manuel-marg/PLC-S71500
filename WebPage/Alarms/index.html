@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Monitoreo de Alarmas - PLC SIMATIC</title>
+    <!-- Estilos limpios y funcionales sin saturar de CSS -->
+    <link rel="stylesheet" href="water.min.css">
+    <style>
+        /* Ajustes mínimos de utilidad para entorno industrial */
+        .badge {
+            display: inline-block;
+            padding: 4px 10px;
+            border-radius: 4px;
+            font-weight: bold;
+            font-size: 0.9em;
+        }
+        .badge-danger { background-color: #d93838; color: #fff; }
+        .badge-success { background-color: #2e8b57; color: #fff; }
+        .badge-warning { background-color: #d9822b; color: #fff; }
+        .badge-muted { background-color: #444; color: #ccc; }
+        .flex-between {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 10px;
+        }
+        .text-center { text-align: center; }
+        .hidden { display: none; }
+        table { width: 100%; }
+        td, th { vertical-align: middle; }
+        .status-dot {
+            height: 12px;
+            width: 12px;
+            border-radius: 50%;
+            display: inline-block;
+            margin-right: 6px;
+        }
+        .dot-online { background-color: #00ff88; box-shadow: 0 0 8px #00ff88; }
+        .dot-offline { background-color: #ff4444; }
+        .dot-connecting { background-color: #ffbb00; animation: blink 1s infinite; }
+        @keyframes blink { 50% { opacity: 0.3; } }
+        .service-scroll {
+            max-height: 450px;
+            overflow-y: auto;
+            border: 1px solid #444;
+            padding: 10px;
+            border-radius: 6px;
+        }
+        .table-responsive {
+            width: 100%;
+            overflow-x: auto;
+            -webkit-overflow-scrolling: touch;
+        }
+        @media (max-width: 600px) {
+            body { padding: 0 10px; }
+            h2 { font-size: 1.35rem; }
+            h3 { font-size: 1.15rem; }
+            th, td { padding: 6px 4px; font-size: 0.9em; }
+        }
+    </style>
+</head>
+<body>
+
+    <!-- Cabecera Principal -->
+    <header>
+        <div class="flex-between">
+            <h2>Sistema de Alarmas PLC</h2>
+            <div>
+                <span id="connStatus" class="badge badge-warning">
+                    <span id="connDot" class="status-dot dot-connecting"></span>Iniciando...
+                </span>
+            </div>
+        </div>
+    </header>
+
+    <!-- Banner temporal de conexión automática -->
+    <div id="connectingBanner" class="badge badge-warning" style="width: 100%; box-sizing: border-box; padding: 12px; text-align: center; margin-bottom: 15px;">
+        Iniciando sesión automáticamente con el PLC... Espere un momento.
+    </div>
+
+    <!-- 1. SECCIÓN DE AUTENTICACIÓN (LOGIN MANUAL O DETALLES DE SESIÓN) -->
+    <section id="loginSection" class="hidden">
+        <details id="detailsLogin" open>
+            <summary id="summaryLogin"><strong>Acceso y Credenciales del Controlador</strong></summary>
+            <div style="margin-top: 10px;">
+                <div class="flex-between">
+                    <input type="text" id="username" placeholder="Usuario (ej. User)" style="flex: 1; min-width: 160px;">
+                    <input type="password" id="password" placeholder="Contraseña" style="flex: 1; min-width: 160px;">
+                    <button id="btnLogin" onclick="login()">Iniciar Sesión</button>
+                    <button id="btnLogout" onclick="logout()" class="hidden">Cerrar Sesión</button>
+                </div>
+                <p id="tokenInfo" class="hidden" style="margin-top: 8px;"><small>Sesión activa para <strong id="lblActiveUser"></strong> | Token: <code id="lblToken"></code></small></p>
+            </div>
+        </details>
+    </section>
+
+    <!-- 2. PANEL PRINCIPAL DE OPERACIÓN (ALARMAS ACTIVAS) -->
+    <section id="panelMain" class="hidden">
+        <div class="flex-between">
+            <h3>Alarmas en Tiempo Real</h3>
+            <div>
+                <span id="alarmCountBadge" class="badge badge-success">0 Alarmas Activas</span>
+            </div>
+        </div>
+
+        <!-- Última actualización -->
+        <div style="margin-bottom: 12px; text-align: right;">
+            <small>Última lectura: <span id="lblLastUpdate">--:--:--</span></small>
+        </div>
+
+        <!-- Mensaje cuando NO hay alarmas -->
+        <div id="noAlarmsBanner" class="badge badge-success" style="padding: 15px; text-align: center; margin-bottom: 15px;">
+            Todo Normal: No hay ninguna alarma activa en el proceso.
+        </div>
+
+        <!-- Tabla de Alarmas Activas -->
+        <div class="table-responsive">
+            <table id="tblActiveAlarms" class="hidden">
+                <thead>
+                    <tr>
+                        <th style="width: 70px;">Bit #</th>
+                        <th>Descripción de la Alarma</th>
+                        <th style="width: 100px;">Estado</th>
+                        <th style="width: 120px;">Detectada a las</th>
+                    </tr>
+                </thead>
+                <tbody id="tbodyActiveAlarms">
+                    <!-- Se llena dinámicamente desde script.js -->
+                </tbody>
+            </table>
+        </div>
+    </section>
+
+    <!-- Scripts locales (100% autónomos en el PLC, sin necesidad de Internet) -->
+    <script src="jquery-3.7.1.min.js"></script>
+    <script src="script.js"></script>
+</body>
+</html>

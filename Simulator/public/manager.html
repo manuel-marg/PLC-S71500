@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Simulador de Alarmas – Mini TIA Portal</title>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/water.css@2/out/water.min.css" />
+    <style>
+        body { max-width: 960px; margin: 0 auto; padding: 1rem; }
+        .config-box {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 0.75rem;
+            padding: 1rem;
+            border: 1px solid #ccc;
+            border-radius: 6px;
+            margin-bottom: 1rem;
+        }
+        .config-box label { display: block; font-size: 0.85rem; font-weight: 600; margin-bottom: 0.25rem; }
+        .config-box input { width: 100%; margin-bottom: 0; }
+        .toolbar {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.5rem;
+            align-items: center;
+            margin-bottom: 1rem;
+        }
+        #statusMsg {
+            margin-left: auto;
+            font-size: 0.9rem;
+            font-weight: 600;
+        }
+        .status-ok { color: #1b7e3c; }
+        .status-err { color: #c62828; }
+        table { width: 100%; border-collapse: collapse; }
+        th, td { padding: 0.4rem 0.5rem; text-align: left; vertical-align: middle; }
+        .center { text-align: center; width: 70px; }
+        .idx-col { width: 50px; font-family: monospace; }
+        input[type="text"].alarm-text { width: 100%; margin: 0; }
+        input[type="checkbox"].alarm-chk { transform: scale(1.25); cursor: pointer; }
+    </style>
+</head>
+<body>
+    <h1>Simulador PLC – Gestor de Alarmas</h1>
+    <p>Los cambios en las casillas y textos se guardan automáticamente en el simulador en tiempo real.</p>
+
+    <details open>
+        <summary><strong>Configuración del Data Block (Mini TIA Portal)</strong></summary>
+        <div class="config-box">
+            <div>
+                <label for="cfgDbName">Nombre del Data Block</label>
+                <input type="text" id="cfgDbName" value="DataFromWeb" />
+            </div>
+            <div>
+                <label for="cfgVarActive">Arreglo de Bits (Activo)</label>
+                <input type="text" id="cfgVarActive" value="Alarms_Active" />
+            </div>
+            <div>
+                <label for="cfgVarText">Arreglo de Strings (Texto)</label>
+                <input type="text" id="cfgVarText" value="Alarms_Text" />
+            </div>
+            <div style="display:flex; align-items:flex-end;">
+                <button id="saveConfig" type="button" style="width:100%; margin:0;">Aplicar nombres</button>
+            </div>
+        </div>
+    </details>
+
+    <div class="toolbar">
+        <button id="loadDefaults" type="button">Cargar valores por defecto</button>
+        <button id="clearAll" type="button">Apagar todas</button>
+        <span id="statusMsg">Conectando...</span>
+    </div>
+
+    <table id="alarmsTable">
+        <thead>
+            <tr>
+                <th class="idx-col">#</th>
+                <th class="center">Activo</th>
+                <th>Descripción de la Alarma</th>
+            </tr>
+        </thead>
+        <tbody></tbody>
+    </table>
+
+    <script>
+        let DB_NAME = 'DataFromWeb';
+        let VAR_ACTIVE = 'Alarms_Active';
+        let VAR_TEXT = 'Alarms_Text';
+        let token = null;
+        const total = 64;
+
+        function setStatus(msg, isError = false) {
+            const el = document.getElementById('statusMsg');
+            el.textContent = msg;
+            el.className = isError ? 'status-err' : 'status-ok';
+        }
+
+        async function rpc(method, params) {
+            const resp = await fetch('/api/jsonrpc', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    ...(token && { 'X-Auth-Token': token })
+                },
+                body: JSON.stringify({ jsonrpc: '2.0', method, params, id: Date.now() })
+            });
+            const data = await resp.json();
+            if (data.error) throw new Error(data.error.message);
+            return data.result;
+        }
+
+        async function loadConfig() {
+            const resp = await fetch('/api/config');
+            const cfg = await resp.json();
+            DB_NAME = cfg.dbName;
+            VAR_ACTIVE = cfg.varActive;
+            VAR_TEXT = cfg.varText;
+            document.getElementById('cfgDbName').value = DB_NAME;
+            document.getElementById('cfgVarActive').value = VAR_ACTIVE;
+            document.getElementById('cfgVarText').value = VAR_TEXT;
+        }
+
+        async function login() {
+            const result = await rpc('Api.Login', { user: 'sim', password: '' });
+            token = result.token;
+        }
+
+        async function loadState() {
+            const bits = await rpc('PlcProgram.Read', { var: `"${DB_NAME}".${VAR_ACTIVE}` });
+            const texts = await rpc('PlcProgram.Read', { var: `"${DB_NAME}".${VAR_TEXT}` });
+            const tbody = document.querySelector('#alarmsTable tbody');
+            tbody.innerHTML = '';
+
+            for (let i = 0; i < total; i++) {
+                const tr = document.createElement('tr');
+
+                const tdIdx = document.createElement('td');
+                tdIdx.className = 'idx-col';
+                tdIdx.textContent = i;
+
+                const tdChk = document.createElement('td');
+                tdChk.className = 'center';
+                const chk = document.createElement('input');
+                chk.type = 'checkbox';
+                chk.className = 'alarm-chk';
+                chk.checked = !!bits[i];
+                chk.addEventListener('change', async () => {
+                    try {
+                        setStatus(`Guardando bit ${i}...`);
+                        await rpc('PlcProgram.Write', {
+                            var: `"${DB_NAME}".${VAR_ACTIVE}[${i}]`,
+                            value: chk.checked
+                        });
+                        setStatus(`Alarma ${i} ${chk.checked ? 'activada' : 'desactivada'}`);
+                    } catch (e) {
+                        setStatus('Error al guardar bit: ' + e.message, true);
+                    }
+                });
+                tdChk.appendChild(chk);
+
+                const tdTxt = document.createElement('td');
+                const txt = document.createElement('input');
+                txt.type = 'text';
+                txt.className = 'alarm-text';
+                txt.value = texts[i] || '';
+                txt.placeholder = `Descripción alarma ${i}...`;
+                txt.addEventListener('blur', async () => {
+                    try {
+                        setStatus(`Guardando texto ${i}...`);
+                        await rpc('PlcProgram.Write', {
+                            var: `"${DB_NAME}".${VAR_TEXT}[${i}]`,
+                            value: txt.value
+                        });
+                        setStatus(`Texto ${i} guardado`);
+                    } catch (e) {
+                        setStatus('Error al guardar texto: ' + e.message, true);
+                    }
+                });
+                tdTxt.appendChild(txt);
+
+                tr.appendChild(tdIdx);
+                tr.appendChild(tdChk);
+                tr.appendChild(tdTxt);
+                tbody.appendChild(tr);
+            }
+        }
+
+        async function loadDefaults() {
+            const defaults = [
+                { idx: 0, active: true, text: 'Temperatura alta en Bomba 1' },
+                { idx: 2, active: false, text: 'Falla de comunicación Variador 2' },
+                { idx: 5, active: true, text: 'Presión baja en Válvula 3' },
+                { idx: 12, active: true, text: 'Nivel bajo en Tanque 2' }
+            ];
+            setStatus('Cargando valores por defecto...');
+            for (const d of defaults) {
+                await rpc('PlcProgram.Write', { var: `"${DB_NAME}".${VAR_ACTIVE}[${d.idx}]`, value: d.active });
+                await rpc('PlcProgram.Write', { var: `"${DB_NAME}".${VAR_TEXT}[${d.idx}]`, value: d.text });
+            }
+            await loadState();
+            setStatus('Valores por defecto cargados');
+        }
+
+        async function clearAll() {
+            setStatus('Apagando todas las alarmas...');
+            for (let i = 0; i < total; i++) {
+                await rpc('PlcProgram.Write', { var: `"${DB_NAME}".${VAR_ACTIVE}[${i}]`, value: false });
+            }
+            await loadState();
+            setStatus('Todas las alarmas apagadas');
+        }
+
+        document.getElementById('saveConfig').addEventListener('click', async () => {
+            try {
+                const newDb = document.getElementById('cfgDbName').value.trim();
+                const newActive = document.getElementById('cfgVarActive').value.trim();
+                const newText = document.getElementById('cfgVarText').value.trim();
+                const resp = await fetch('/api/config', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ dbName: newDb, varActive: newActive, varText: newText })
+                });
+                const cfg = await resp.json();
+                DB_NAME = cfg.dbName;
+                VAR_ACTIVE = cfg.varActive;
+                VAR_TEXT = cfg.varText;
+                await loadState();
+                setStatus('Configuración actualizada');
+            } catch (e) {
+                setStatus('Error al guardar configuración: ' + e.message, true);
+            }
+        });
+
+        document.getElementById('loadDefaults').addEventListener('click', () => {
+            loadDefaults().catch(e => setStatus('Error: ' + e.message, true));
+        });
+
+        document.getElementById('clearAll').addEventListener('click', () => {
+            clearAll().catch(e => setStatus('Error: ' + e.message, true));
+        });
+
+        (async () => {
+            try {
+                await loadConfig();
+                await login();
+                await loadState();
+                setStatus('Conectado al simulador');
+            } catch (e) {
+                console.error(e);
+                setStatus('Error al iniciar: ' + e.message, true);
+            }
+        })();
+    </script>
+</body>
+</html>

@@ -1,0 +1,466 @@
+/**
+ * ========================================================================
+ * APLICACIÓN DE MONITOREO Y GESTIÓN DE ALARMAS - SIMATIC S7 Web API
+ * ========================================================================
+ * 
+ * Este archivo gestiona:
+ * 1. Autenticación automática o manual JSON-RPC 2.0 (Api.Login / Api.Logout).
+ * 2. Renovación silenciosa de sesión si el token expira (Auto Re-login).
+ * 3. Lectura eficiente de los 64 bits de estado de alarmas en el PLC.
+ * 4. Lectura y almacenamiento en caché de los 64 textos de alarmas.
+ * 5. Escritura en caliente de textos de alarma hacia el DB del PLC (Modo Servicio).
+ * 6. Ciclo de polling automático configurable (1 segundo).
+ */
+
+// ========================================================================
+// 1. PARÁMETROS CONFIGURABLES DEL PLC Y PROYECTO
+// ========================================================================
+
+// --- CREDENCIALES Y CONFIGURACIÓN DE INICIO AUTOMÁTICO ---
+// Si AUTO_LOGIN es true, la página inicia sesión automáticamente al abrirse.
+const AUTO_LOGIN        = true;
+const DEFAULT_USER      = "User";
+const DEFAULT_PASSWORD  = "User123456";
+
+// Si la página se sirve desde el PLC, usamos automáticamente su propio host (/api/jsonrpc).
+// Si se prueba en local o emulador, toma la IP por defecto 192.168.0.1.
+const CPU_ENDPOINT = (window.location.protocol.startsWith("http")) 
+    ? `${window.location.origin}/api/jsonrpc` 
+    : "http://localhost:3001/api/jsonrpc";
+
+// Nombre del Bloque de Datos (Data Block) donde residen las variables de alarmas en TIA Portal
+const DB_NAME = '"DataFromWeb"';
+
+// Nombres de las variables dentro del Data Block en TIA Portal:
+// - VAR_ACTIVE_ALARMS: Array[0..63] of Bool (estado activo de cada bit de alarma)
+// - VAR_TEXT_ALARMS:   Array[0..63] of String[40] (descripción textual de cada alarma)
+const VAR_ACTIVE_ALARMS = "AlarmBits";
+const VAR_TEXT_ALARMS   = "AlarmString";
+
+// Total de alarmas gestionadas por el sistema y su índice inicial en TIA Portal (1 para Array[1..64], 0 para Array[0..63])
+const TOTAL_ALARMS = 64;
+const ARRAY_START_INDEX = 1;
+
+// Frecuencia de actualización automática en milisegundos
+const POLLING_INTERVAL_MS = 1000;
+
+
+// ========================================================================
+// 2. VARIABLES DE ESTADO GLOBAL DE LA APLICACIÓN
+// ========================================================================
+let sessionToken = "";
+let currentUser = "";
+let requestCounter = 1;
+let pollingTimer = null;
+let isPollingActive = false;
+let isAuthenticating = false;
+
+// Caché en memoria de los 64 textos de alarma (descargados del PLC)
+let alarmTexts = new Array(TOTAL_ALARMS).fill("");
+
+// Registro de timestamps cuando una alarma pasa a estar activa
+let alarmActiveTimestamps = new Array(TOTAL_ALARMS).fill(null);
+
+
+// ========================================================================
+// 3. INICIALIZACIÓN AUTOMÁTICA AL CARGAR LA PÁGINA
+// ========================================================================
+$(document).ready(function() {
+    logDebug("Inicializando aplicación de alarmas...");
+
+    // Precargar campos de usuario y contraseña en el formulario
+    document.getElementById("username").value = DEFAULT_USER;
+    document.getElementById("password").value = DEFAULT_PASSWORD;
+
+    if (AUTO_LOGIN) {
+        logDebug(`Inicio de sesión automático habilitado. Conectando como "${DEFAULT_USER}"...`);
+        loginWithCredentials(DEFAULT_USER, DEFAULT_PASSWORD, true);
+    } else {
+        // Si no hay auto-login, mostrar directamente el formulario
+        setDisconnectedUI();
+    }
+});
+
+
+// ========================================================================
+// 4. FUNCIÓN BASE: ENVÍO DE PETICIONES JSON-RPC 2.0 A LA S7 Web API
+// ========================================================================
+function sendJsonRpcRequest(method, params, onSuccess, onError) {
+    let payload = {
+        "jsonrpc": "2.0",
+        "method": method,
+        "params": params || {},
+        "id": requestCounter++
+    };
+
+    let headers = {};
+    if (sessionToken) {
+        headers["X-Auth-Token"] = sessionToken;
+    }
+
+    logDebug(`[TX] ${method} (id=${payload.id})`);
+
+    $.ajax({
+        url: CPU_ENDPOINT,
+        type: "POST",
+        data: JSON.stringify(payload),
+        headers: headers,
+        contentType: "application/json",
+        dataType: "json",
+        timeout: 6000,
+        success: function(response) {
+            if (response.error) {
+                logDebug(`[ERROR] ${method}: ${response.error.message} (Código ${response.error.code})`);
+                if (onError) onError(response.error);
+            } else {
+                logDebug(`[RX OK] ${method}`);
+                if (onSuccess) onSuccess(response.result);
+            }
+        },
+        error: function(xhr, status, error) {
+            logDebug(`[HTTP FAIL] ${method}: ${status} - ${error}`);
+            
+            // Si el token expiró (401 Unauthorized)
+            if (xhr.status === 401) {
+                logDebug("Aviso: Token de sesión expirado.");
+                
+                // Si el auto-login está activado, re-autenticar silenciosamente en segundo plano
+                if (AUTO_LOGIN && !isAuthenticating) {
+                    logDebug("Renovando sesión automáticamente con el PLC...");
+                    loginWithCredentials(DEFAULT_USER, DEFAULT_PASSWORD, true);
+                    return;
+                } else {
+                    alert("La sesión con el PLC ha expirado o no es válida. Inicie sesión nuevamente.");
+                    setDisconnectedUI();
+                }
+            }
+
+            if (onError) onError({ code: xhr.status, message: error });
+        }
+    });
+}
+
+
+// ========================================================================
+// 5. AUTENTICACIÓN: LOGIN (AUTOMÁTICO / MANUAL) Y LOGOUT
+// ========================================================================
+function loginWithCredentials(user, pass, isAutomatic = false) {
+    if (isAuthenticating) return;
+    isAuthenticating = true;
+
+    setConnectingUI(user);
+
+    sendJsonRpcRequest(
+        "Api.Login",
+        { "user": user, "password": pass },
+        function(result) {
+            isAuthenticating = false;
+            sessionToken = result.token;
+            currentUser = user;
+            logDebug(`Login exitoso. Token recibido: ${sessionToken}`);
+
+            // Actualizar interfaz a estado conectado
+            setConnectedUI(user);
+
+            // 1. Cargar textos de alarmas desde el PLC (una sola vez al conectar)
+            loadAlarmTexts(false, function() {
+                // 2. Iniciar lectura continua de estados (auto-refresco activo por defecto)
+                readAlarmsStatus();
+                const chkAutoRefresh = document.getElementById("chkAutoRefresh");
+                if (!chkAutoRefresh || chkAutoRefresh.checked) {
+                    startPolling();
+                }
+            });
+        },
+        function(error) {
+            isAuthenticating = false;
+            logDebug(`Fallo de autenticación: ${error.message || "Error desconocido"}`);
+
+            if (isAutomatic) {
+                // Si falló el auto-login, mostrar el formulario manual con aviso explicativo
+                document.getElementById("connectingBanner").className = "badge badge-danger";
+                document.getElementById("connectingBanner").textContent = 
+                    "No se pudo iniciar sesión automáticamente. Verifique credenciales o conexión y reintente manualmente.";
+                setDisconnectedUI();
+            } else {
+                alert(`Fallo de inicio de sesión: ${error.message || "Verifique credenciales y permisos en TIA Portal"}`);
+                setDisconnectedUI();
+            }
+        }
+    );
+}
+
+// Llamada desde el botón manual "Iniciar Sesión"
+function login() {
+    let user = document.getElementById("username").value.trim();
+    let pass = document.getElementById("password").value;
+
+    if (!user || !pass) {
+        alert("Por favor ingrese usuario y contraseña.");
+        return;
+    }
+
+    loginWithCredentials(user, pass, false);
+}
+
+function logout() {
+    stopPolling();
+
+    if (sessionToken) {
+        sendJsonRpcRequest("Api.Logout", {}, function() {
+            logDebug("Sesión cerrada exitosamente en el PLC.");
+        });
+    }
+
+    setDisconnectedUI();
+}
+
+
+// ========================================================================
+// 6. LECTURA DE TEXTOS DE ALARMAS (Array[0..63] of String)
+// ========================================================================
+// Lectura por lote (JSON-RPC 2.0 Batch) para arreglos en S7 Web API
+function readArrayBatch(varName, onSuccess, onError) {
+    const batchPayload = [];
+    for (let i = 0; i < TOTAL_ALARMS; i++) {
+        const plcIdx = i + ARRAY_START_INDEX;
+        batchPayload.push({
+            jsonrpc: "2.0",
+            method: "PlcProgram.Read",
+            params: {
+                var: `${DB_NAME}.${varName}[${plcIdx}]`,
+                mode: "simple"
+            },
+            id: i + 1
+        });
+    }
+
+    $.ajax({
+        url: CPU_ENDPOINT,
+        type: "POST",
+        contentType: "application/json",
+        headers: sessionToken ? { "X-Auth-Token": sessionToken } : {},
+        data: JSON.stringify(batchPayload),
+        timeout: 5000,
+        success: function(responses) {
+            if (!Array.isArray(responses)) {
+                if (onError) onError({ message: "La respuesta batch no es un arreglo válido." });
+                return;
+            }
+            const values = new Array(TOTAL_ALARMS).fill(null);
+            for (const item of responses) {
+                if (item && typeof item.id === "number" && item.id >= 1 && item.id <= TOTAL_ALARMS) {
+                    if (item.error) {
+                        if (onError) onError(item.error);
+                        return;
+                    }
+                    values[item.id - 1] = item.result;
+                }
+            }
+            if (onSuccess) onSuccess(values);
+        },
+        error: function(xhr, status, err) {
+            if (xhr.status === 401) {
+                logDebug("Sesión expirada (HTTP 401). Intentando re-autenticar...");
+                sessionToken = null;
+                if (AUTO_LOGIN) performAutoLogin();
+            }
+            if (onError) onError({ message: `Error de red (${xhr.status || status}): ${err}` });
+        }
+    });
+}
+
+function loadAlarmTexts(forceReloadUI = false, callbackDone = null) {
+    logDebug("Leyendo textos de alarmas desde el PLC...");
+
+    readArrayBatch(
+        VAR_TEXT_ALARMS,
+        function(result) {
+            for (let i = 0; i < TOTAL_ALARMS; i++) {
+                alarmTexts[i] = (result[i] !== undefined && result[i] !== null) ? String(result[i]).trim() : "";
+            }
+            logDebug(`Se cargaron ${result.length} textos de alarmas correctamente.`);
+            if (callbackDone) callbackDone();
+        },
+        function(error) {
+            logDebug(`No se pudieron leer los textos en bloque: ${error.message}. Puede que la variable aún no exista en el DB.`);
+            if (callbackDone) callbackDone();
+        }
+    );
+}
+
+
+// ========================================================================
+// 7. LECTURA DE ESTADOS DE ALARMAS (Array[1..64] of Bool)
+// ========================================================================
+function readAlarmsStatus() {
+    if (!sessionToken) return;
+
+    readArrayBatch(
+        VAR_ACTIVE_ALARMS,
+        function(activeBits) {
+            let now = new Date();
+            let timeStr = now.toLocaleTimeString();
+            document.getElementById("lblLastUpdate").textContent = timeStr;
+
+            renderActiveAlarms(activeBits, timeStr);
+        },
+        function(error) {
+            logDebug(`Error leyendo estados de alarmas: ${error.message}`);
+        }
+    );
+}
+
+function renderActiveAlarms(activeBits, timeStr) {
+    let tbody = document.getElementById("tbodyActiveAlarms");
+    tbody.innerHTML = "";
+
+    let activeCount = 0;
+
+    if (Array.isArray(activeBits)) {
+        for (let i = 0; i < TOTAL_ALARMS; i++) {
+            let isActive = Boolean(activeBits[i]);
+
+            if (isActive) {
+                activeCount++;
+
+                if (!alarmActiveTimestamps[i]) {
+                    alarmActiveTimestamps[i] = timeStr;
+                }
+
+                const displayIdx = i + ARRAY_START_INDEX;
+                let desc = alarmTexts[i] || `[Alarma sin descripción en Slot ${displayIdx}]`;
+
+                let row = document.createElement("tr");
+                row.innerHTML = `
+                    <td><strong>#${displayIdx}</strong></td>
+                    <td>${escapeHtml(desc)}</td>
+                    <td><span class="badge badge-danger">ACTIVA</span></td>
+                    <td><small>${alarmActiveTimestamps[i]}</small></td>
+                `;
+                tbody.appendChild(row);
+            } else {
+                alarmActiveTimestamps[i] = null;
+            }
+        }
+    }
+
+    let badge = document.getElementById("alarmCountBadge");
+    let noAlarmsBanner = document.getElementById("noAlarmsBanner");
+    let tbl = document.getElementById("tblActiveAlarms");
+
+    if (activeCount > 0) {
+        badge.className = "badge badge-danger";
+        badge.textContent = `${activeCount} Alarma(s) Activa(s)`;
+        noAlarmsBanner.classList.add("hidden");
+        tbl.classList.remove("hidden");
+    } else {
+        badge.className = "badge badge-success";
+        badge.textContent = "0 Alarmas Activas";
+        noAlarmsBanner.classList.remove("hidden");
+        tbl.classList.add("hidden");
+    }
+}
+
+
+// ========================================================================
+// 8. CONTROL DE POLLING CÍCLICO
+// ========================================================================
+function startPolling() {
+    stopPolling();
+    isPollingActive = true;
+    pollingTimer = setInterval(function() {
+        if (sessionToken) {
+            readAlarmsStatus();
+        }
+    }, POLLING_INTERVAL_MS);
+}
+
+function stopPolling() {
+    if (pollingTimer) {
+        clearInterval(pollingTimer);
+        pollingTimer = null;
+    }
+    isPollingActive = false;
+}
+
+function toggleAutoRefresh(checked) {
+    if (checked) {
+        startPolling();
+    } else {
+        stopPolling();
+    }
+}
+
+
+// ========================================================================
+// 10. ESTADOS VISUALES DE INTERFAZ (UI)
+// ========================================================================
+function setConnectingUI(user) {
+    document.getElementById("connStatus").className = "badge badge-warning";
+    document.getElementById("connStatus").innerHTML = `<span class="status-dot dot-connecting"></span>Conectando (${user})...`;
+    document.getElementById("connectingBanner").classList.remove("hidden");
+}
+
+function setConnectedUI(user) {
+    document.getElementById("connectingBanner").classList.add("hidden");
+    document.getElementById("connStatus").className = "badge badge-success";
+    document.getElementById("connStatus").innerHTML = `<span class="status-dot dot-online"></span>Conectado (${user})`;
+    
+    // Configurar sección de login/sesión
+    document.getElementById("loginSection").classList.remove("hidden");
+    document.getElementById("detailsLogin").removeAttribute("open"); // Colapsar para no estorbar
+    document.getElementById("summaryLogin").innerHTML = `<small>Sesión activa: <strong>${user}</strong> (clic para cambiar usuario o cerrar sesión)</small>`;
+    document.getElementById("btnLogin").classList.add("hidden");
+    document.getElementById("btnLogout").classList.remove("hidden");
+    document.getElementById("username").disabled = true;
+    document.getElementById("password").disabled = true;
+    document.getElementById("tokenInfo").classList.remove("hidden");
+    document.getElementById("lblActiveUser").textContent = user;
+    document.getElementById("lblToken").textContent = sessionToken.substring(0, 16) + "...";
+
+    // Mostrar panel principal
+    document.getElementById("panelMain").classList.remove("hidden");
+}
+
+function setDisconnectedUI() {
+    sessionToken = "";
+    currentUser = "";
+    document.getElementById("connStatus").className = "badge badge-muted";
+    document.getElementById("connStatus").innerHTML = '<span class="status-dot dot-offline"></span>Desconectado';
+    document.getElementById("loginSection").classList.remove("hidden");
+    document.getElementById("detailsLogin").setAttribute("open", "true"); // Abrir para que el usuario pueda escribir
+    document.getElementById("summaryLogin").innerHTML = `<strong>Acceso y Credenciales del Controlador</strong>`;
+    document.getElementById("btnLogin").classList.remove("hidden");
+    document.getElementById("btnLogout").classList.add("hidden");
+    document.getElementById("username").disabled = false;
+    document.getElementById("password").disabled = false;
+    document.getElementById("tokenInfo").classList.add("hidden");
+    document.getElementById("panelMain").classList.add("hidden");
+}
+
+function logDebug(msg) {
+    let consoleEl = document.getElementById("logConsole");
+    if (consoleEl) {
+        let time = new Date().toLocaleTimeString();
+        consoleEl.textContent = `[${time}] ${msg}\n` + consoleEl.textContent;
+    }
+    console.log(`[S7 Web API] ${msg}`);
+}
+
+function clearLog() {
+    let consoleEl = document.getElementById("logConsole");
+    if (consoleEl) {
+        consoleEl.textContent = "";
+    }
+}
+
+function escapeHtml(text) {
+    if (!text) return "";
+    return text
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#039;");
+}
