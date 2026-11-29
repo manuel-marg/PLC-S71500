@@ -302,7 +302,8 @@ function readAlarmsStatus() {
         VAR_ACTIVE_ALARMS,
         function(activeBits) {
             let now = new Date();
-            let timeStr = now.toLocaleString();
+            let dateStr = now.toLocaleDateString(undefined, { day: "2-digit", month: "2-digit", year: "2-digit" });
+            let timeStr = `${dateStr} - ${now.toLocaleTimeString()}`;
             document.getElementById("lblLastUpdate").textContent = now.toLocaleTimeString();
 
             renderActiveAlarms(activeBits, timeStr);
