@@ -361,17 +361,20 @@ function renderActiveAlarms(activeBits, timeStr) {
     let activeCount = activeList.length;
 
     let badge = document.getElementById("alarmCountBadge");
+    let countText = document.getElementById("alarmCountText");
     let noAlarmsBanner = document.getElementById("noAlarmsBanner");
     let tbl = document.getElementById("tblActiveAlarms");
 
+    badge.title = "Alarmas activas";
+
     if (activeCount > 0) {
         badge.className = "badge badge-danger";
-        badge.textContent = `${activeCount} Alarma(s) Activa(s)`;
+        countText.textContent = `${activeCount} Alarma(s) Activa(s)`;
         noAlarmsBanner.classList.add("hidden");
         tbl.classList.remove("hidden");
     } else {
         badge.className = "badge badge-success";
-        badge.textContent = "0 Alarmas Activas";
+        countText.textContent = "0 Alarmas Activas";
         noAlarmsBanner.classList.remove("hidden");
         tbl.classList.add("hidden");
     }
