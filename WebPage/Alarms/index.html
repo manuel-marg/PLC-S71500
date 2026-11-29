@@ -64,19 +64,12 @@
 <body>
 
     <!-- Cabecera Principal -->
-    <header style="margin-bottom: 18px;">
-        <div style="display: flex; align-items: center; gap: 12px;">
-            <img src="Logo.png" alt="Arcipascua" style="height: 48px; width: auto; object-fit: contain;" />
-            <div>
-                <h2 style="margin: 0;">Arcipascua</h2>
-                <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 2px;">
-                    <small style="opacity: 0.85;">Horno Túnel #1</small>
-                    <span id="connStatus" class="badge badge-warning" style="font-size: 0.78em; padding: 2px 8px;">
-                        <span id="connDot" class="status-dot dot-connecting"></span>Iniciando...
-                    </span>
-                </div>
-            </div>
-        </div>
+    <header style="margin-bottom: 18px; display: flex; flex-direction: column; align-items: center; text-align: center;">
+        <img src="Logo.png" alt="Arcipascua" style="height: 80px; width: auto; object-fit: contain;" />
+        <small style="opacity: 0.9; font-weight: 600; display: block;">Horno Túnel #1</small>
+        <span id="connStatus" class="badge badge-warning" style="font-size: 0.8em; padding: 3px 10px; margin-top: 8px;">
+            <span id="connDot" class="status-dot dot-connecting"></span>Iniciando...
+        </span>
     </header>
 
     <!-- Banner temporal de conexión automática -->
