@@ -19,9 +19,11 @@ const TOTAL_ALARMS = 64;
 let dbName = 'DataFromWeb';
 let varActive = 'AlarmBits';
 let varText = 'AlarmString';
+let varResetFalla = 'Btn_Rst_Falla_Web';
 
 let activeBits = new Array(TOTAL_ALARMS).fill(false); // Boolean state of each alarm
 let alarmTexts = new Array(TOTAL_ALARMS).fill('');    // Text description of each alarm
+let resetFallaBit = false;                            // Bit del pulsador de reset de fallas (escrito por la web)
 const activeTokens = new Set(); // support multiple concurrent sessions (e.g. manager + alarms page)
 
 // Pre-populate some example alarms on startup
@@ -95,6 +97,9 @@ function handleSingleRpc(req, body) {
                     } else {
                         reply.result = alarmTexts;
                     }
+                } else if (varInfo.name === varResetFalla) {
+                    if (varInfo.index !== null) throw new Error('Btn_Rst_Falla_Web es un Bool escalar (sin índice)');
+                    reply.result = resetFallaBit;
                 } else {
                     throw new Error('Variable not supported in simulator');
                 }
@@ -109,6 +114,16 @@ function handleSingleRpc(req, body) {
                     reply.result = { success: true };
                 } else if (varInfo.name === varActive && varInfo.index !== null) {
                     activeBits[varInfo.index] = Boolean(params.value);
+                    reply.result = { success: true };
+                } else if (varInfo.name === varResetFalla && varInfo.index === null) {
+                    const newValue = Boolean(params.value);
+                    if (newValue && !resetFallaBit) {
+                        // Flanco de subida: simula la lógica del PLC que resetea las fallas latcheadas
+                        console.log('[SIM] Flanco de subida en Btn_Rst_Falla_Web -> reset de fallas simuladas');
+                        for (let i = 0; i < TOTAL_ALARMS; i++) activeBits[i] = false;
+                    }
+                    resetFallaBit = newValue;
+                    console.log(`[SIM] Btn_Rst_Falla_Web = ${newValue}`);
                     reply.result = { success: true };
                 } else {
                     throw new Error('Write operation not supported for this variable');
@@ -155,13 +170,24 @@ app.get('/debug/setText', (req, res) => {
     res.send(`Text for alarm ${idx} updated`);
 });
 
+// Re-armar las alarmas de ejemplo tras un reset (para pruebas repetidas del pulsador)
+app.get('/debug/armAlarms', (req, res) => {
+    activeBits[0] = true;
+    alarmTexts[0] = 'Temperatura alta en Bomba 1';
+    activeBits[5] = true;
+    alarmTexts[5] = 'Presión baja en Válvula 3';
+    activeBits[12] = true;
+    alarmTexts[12] = 'Nivel bajo en Tanque 2';
+    res.send('Alarmas de ejemplo re-armadas (bits 1, 6 y 13)');
+});
+
 // ---------- Simulator configuration endpoints ----------
 app.get('/', (req, res) => {
     res.redirect('/manager.html');
 });
 
 app.get('/api/config', (req, res) => {
-    res.json({ dbName, varActive, varText });
+    res.json({ dbName, varActive, varText, varResetFalla });
 });
 
 app.post('/api/config', (req, res) => {

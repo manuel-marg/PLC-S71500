@@ -10,6 +10,7 @@
  * 4. Lectura y almacenamiento en caché de los 64 textos de alarmas.
  * 5. Escritura en caliente de textos de alarma hacia el DB del PLC (Modo Servicio).
  * 6. Ciclo de polling automático configurable (1 segundo).
+ * 7. Botón pulsador de reset de fallas (pulso momentáneo TRUE -> FALSE en Btn_Rst_Falla_Web).
  */
 
 // ========================================================================
@@ -37,6 +38,12 @@ const DB_NAME = '"DataFromWeb"';
 const VAR_ACTIVE_ALARMS = "AlarmBits";
 const VAR_TEXT_ALARMS   = "AlarmString";
 
+// Bit de pulsador para el reset de fallas en el PLC (el operador lo dispara desde la web).
+// La web lo escribe como pulso momentáneo: TRUE durante RESET_PULSE_MS y luego FALSE.
+// El PLC debe consumirlo POR FLANCO (R_TRIG) para que un pulso = un solo reset.
+const VAR_RESET_FAULT   = "Btn_Rst_Falla_Web";
+const RESET_PULSE_MS    = 500;
+
 // Total de alarmas gestionadas por el sistema y su índice inicial en TIA Portal (1 para Array[1..64], 0 para Array[0..63])
 const TOTAL_ALARMS = 64;
 const ARRAY_START_INDEX = 1;
@@ -54,6 +61,7 @@ let requestCounter = 1;
 let pollingTimer = null;
 let isPollingActive = false;
 let isAuthenticating = false;
+let isResetPulsing = false; // Bloqueo anti doble-tap durante el pulso de reset de fallas
 
 // Caché en memoria de los 64 textos de alarma (descargados del PLC)
 let alarmTexts = new Array(TOTAL_ALARMS).fill("");
@@ -408,6 +416,96 @@ function toggleAutoRefresh(checked) {
     } else {
         stopPolling();
     }
+}
+
+
+// ========================================================================
+// 9. BOTÓN PULSADOR DE RESET DE FALLAS (Btn_Rst_Falla_Web)
+// ========================================================================
+// Escritura de un Bool en el DB del PLC (PlcProgram.Write, modo simple).
+// Primera escritura de la aplicación; reutilizable para futuros controles.
+function writePlcBool(varName, value, onSuccess, onError) {
+    sendJsonRpcRequest(
+        "PlcProgram.Write",
+        {
+            var: `${DB_NAME}.${varName}`,
+            mode: "simple",
+            value: Boolean(value)
+        },
+        function(result) {
+            if (onSuccess) onSuccess(result);
+        },
+        function(error) {
+            if (onError) onError(error);
+        }
+    );
+}
+
+function setResetButtonState(disabled, title) {
+    const btn = document.getElementById("btnResetFallas");
+    if (btn) {
+        btn.disabled = disabled;
+        btn.title = title;
+    }
+}
+
+// Secuencia del pulsador: Write TRUE -> espera RESET_PULSE_MS -> Write FALSE.
+// Solo se ejecuta ante una acción explícita del operador (sin escrituras cíclicas).
+function pulseResetFalla() {
+    if (isResetPulsing) return;
+
+    if (!sessionToken) {
+        alert("No hay sesión activa con el PLC. Inicie sesión antes de resetear fallas.");
+        return;
+    }
+
+    if (!confirm("¿Confirma el RESET de fallas en el PLC?\n\nSe enviará un pulso al bit Btn_Rst_Falla_Web (500 ms en TRUE).")) {
+        logDebug("Reset de fallas cancelado por el operador.");
+        return;
+    }
+
+    isResetPulsing = true;
+    setResetButtonState(true, "Enviando pulso de reset...");
+    logDebug("[RESET] Pulso de reset de fallas: Btn_Rst_Falla_Web = TRUE...");
+
+    writePlcBool(VAR_RESET_FAULT, true, function() {
+        logDebug(`[RESET] Bit activado. Volviendo a FALSE en ${RESET_PULSE_MS} ms...`);
+        setTimeout(function() {
+            releaseResetPulse(0);
+        }, RESET_PULSE_MS);
+    }, function(error) {
+        isResetPulsing = false;
+        setResetButtonState(false, "Reset de fallas (pulso al PLC)");
+        logDebug(`[RESET] ERROR al activar el bit: ${error.message || error}. No se envió ningún pulso.`);
+        alert("No se pudo enviar el pulso de reset al PLC.\n" + (error.message || "Error desconocido"));
+    });
+}
+
+// Devuelve el bit a FALSE. Es la parte crítica: nunca dejarlo pegado en TRUE,
+// por eso se reintenta. El flanco en el PLC evita resets repetidos si falla todo.
+function releaseResetPulse(attempt) {
+    const MAX_ATTEMPTS = 3;
+
+    writePlcBool(VAR_RESET_FAULT, false, function() {
+        isResetPulsing = false;
+        setResetButtonState(false, "Reset de fallas (pulso al PLC)");
+        logDebug("[RESET] Pulso completado (bit de vuelta a FALSE). El PLC procesa el reset por flanco.");
+
+        // Refresco inmediato de la tabla (el siguiente polling llegaría hasta 1 s después)
+        if (sessionToken) readAlarmsStatus();
+    }, function(error) {
+        if (attempt + 1 < MAX_ATTEMPTS) {
+            logDebug(`[RESET] Fallo al desactivar el bit (intento ${attempt + 1} de ${MAX_ATTEMPTS}). Reintentando...`);
+            setTimeout(function() {
+                releaseResetPulse(attempt + 1);
+            }, 400);
+        } else {
+            isResetPulsing = false;
+            setResetButtonState(false, "Reset de fallas (pulso al PLC)");
+            logDebug("[RESET] ¡ATENCIÓN! No se pudo devolver Btn_Rst_Falla_Web a FALSE tras varios intentos. El flanco en el PLC evita resets repetidos; verifique el estado del bit en el DB.");
+            alert("El pulso se envió pero no se pudo confirmar la desactivación del bit.\nVerifique el estado de Btn_Rst_Falla_Web en el PLC.");
+        }
+    });
 }
 
 

@@ -54,6 +54,8 @@
         .dot-offline { background-color: #ff4444; }
         .dot-connecting { background-color: #ffbb00; animation: blink 1s infinite; }
         @keyframes blink { 50% { opacity: 0.3; } }
+        #btnResetFallas:disabled { opacity: 0.55; cursor: not-allowed; }
+        #btnResetFallas:active { transform: scale(0.94); }
         .service-scroll {
             max-height: 450px;
             overflow-y: auto;
@@ -140,6 +142,15 @@
                 </tbody>
             </table>
         </div>
+
+        <!-- Botón flotante pulsador de reset de fallas (visible solo con sesión activa,
+             porque vive dentro de panelMain). Envía un pulso momentáneo al PLC. -->
+        <button id="btnResetFallas" type="button" onclick="pulseResetFalla()" title="Reset de fallas (pulso al PLC)" style="position: fixed; bottom: 70px; right: 16px; z-index: 1000; width: 44px; height: 44px; padding: 0; border-radius: 50%; display: flex; align-items: center; justify-content: center; background-color: #d9822b; border: 2px solid #b5661a; color: #ffffff; box-shadow: 0 2px 8px rgba(0,0,0,0.4);">
+            <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="1 4 1 10 7 10"></polyline>
+                <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path>
+            </svg>
+        </button>
     </section>
 
     <!-- Indicador flotante de última lectura (esquina inferior izquierda) -->
