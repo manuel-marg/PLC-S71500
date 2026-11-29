@@ -53,11 +53,11 @@
             </div>
             <div>
                 <label for="cfgVarActive">Arreglo de Bits (Activo)</label>
-                <input type="text" id="cfgVarActive" value="Alarms_Active" />
+                <input type="text" id="cfgVarActive" value="AlarmBits" />
             </div>
             <div>
                 <label for="cfgVarText">Arreglo de Strings (Texto)</label>
-                <input type="text" id="cfgVarText" value="Alarms_Text" />
+                <input type="text" id="cfgVarText" value="AlarmString" />
             </div>
             <div style="display:flex; align-items:flex-end;">
                 <button id="saveConfig" type="button" style="width:100%; margin:0;">Aplicar nombres</button>
@@ -84,8 +84,8 @@
 
     <script>
         let DB_NAME = 'DataFromWeb';
-        let VAR_ACTIVE = 'Alarms_Active';
-        let VAR_TEXT = 'Alarms_Text';
+        let VAR_ACTIVE = 'AlarmBits';
+        let VAR_TEXT = 'AlarmString';
         let token = null;
         const total = 64;
 
@@ -121,7 +121,7 @@
         }
 
         async function login() {
-            const result = await rpc('Api.Login', { user: 'sim', password: '' });
+            const result = await rpc('Api.Login', { user: 'User', password: 'User123456' });
             token = result.token;
         }
 

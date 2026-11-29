@@ -58,8 +58,10 @@ let isAuthenticating = false;
 // Caché en memoria de los 64 textos de alarma (descargados del PLC)
 let alarmTexts = new Array(TOTAL_ALARMS).fill("");
 
-// Registro de timestamps cuando una alarma pasa a estar activa
+// Registro de timestamps y orden secuencial cuando una alarma pasa a estar activa
 let alarmActiveTimestamps = new Array(TOTAL_ALARMS).fill(null);
+let alarmActivationOrder = new Array(TOTAL_ALARMS).fill(0);
+let alarmSequence = 0;
 
 
 // ========================================================================
@@ -300,8 +302,8 @@ function readAlarmsStatus() {
         VAR_ACTIVE_ALARMS,
         function(activeBits) {
             let now = new Date();
-            let timeStr = now.toLocaleTimeString();
-            document.getElementById("lblLastUpdate").textContent = timeStr;
+            let timeStr = now.toLocaleString();
+            document.getElementById("lblLastUpdate").textContent = now.toLocaleTimeString();
 
             renderActiveAlarms(activeBits, timeStr);
         },
@@ -315,35 +317,47 @@ function renderActiveAlarms(activeBits, timeStr) {
     let tbody = document.getElementById("tbodyActiveAlarms");
     tbody.innerHTML = "";
 
-    let activeCount = 0;
+    let activeList = [];
 
     if (Array.isArray(activeBits)) {
         for (let i = 0; i < TOTAL_ALARMS; i++) {
             let isActive = Boolean(activeBits[i]);
 
             if (isActive) {
-                activeCount++;
-
                 if (!alarmActiveTimestamps[i]) {
                     alarmActiveTimestamps[i] = timeStr;
+                    alarmActivationOrder[i] = ++alarmSequence;
                 }
 
                 const displayIdx = i + ARRAY_START_INDEX;
                 let desc = alarmTexts[i] || `[Alarma sin descripción en Slot ${displayIdx}]`;
 
-                let row = document.createElement("tr");
-                row.innerHTML = `
-                    <td><strong>#${displayIdx}</strong></td>
-                    <td>${escapeHtml(desc)}</td>
-                    <td><span class="badge badge-danger">ACTIVA</span></td>
-                    <td><small>${alarmActiveTimestamps[i]}</small></td>
-                `;
-                tbody.appendChild(row);
+                activeList.push({
+                    displayIdx,
+                    desc,
+                    time: alarmActiveTimestamps[i],
+                    order: alarmActivationOrder[i]
+                });
             } else {
                 alarmActiveTimestamps[i] = null;
+                alarmActivationOrder[i] = 0;
             }
         }
     }
+
+    // Ordenar de la más reciente a la más antigua (la última activada arriba)
+    activeList.sort((a, b) => b.order - a.order);
+
+    for (const item of activeList) {
+        let row = document.createElement("tr");
+        row.innerHTML = `
+            <td><small>${item.time}</small></td>
+            <td>${escapeHtml(item.desc)}</td>
+        `;
+        tbody.appendChild(row);
+    }
+
+    let activeCount = activeList.length;
 
     let badge = document.getElementById("alarmCountBadge");
     let noAlarmsBanner = document.getElementById("noAlarmsBanner");
@@ -408,8 +422,8 @@ function setConnectedUI(user) {
     document.getElementById("connStatus").innerHTML = `<span class="status-dot dot-online"></span>Conectado (${user})`;
     
     // Configurar sección de login/sesión
-    document.getElementById("loginSection").classList.remove("hidden");
-    document.getElementById("detailsLogin").removeAttribute("open"); // Colapsar para no estorbar
+    document.getElementById("loginSection").classList.add("hidden");
+    document.getElementById("detailsLogin").setAttribute("open", "true"); // Listo para cuando se abra con la tuerca
     document.getElementById("summaryLogin").innerHTML = `<small>Sesión activa: <strong>${user}</strong> (clic para cambiar usuario o cerrar sesión)</small>`;
     document.getElementById("btnLogin").classList.add("hidden");
     document.getElementById("btnLogout").classList.remove("hidden");
@@ -437,6 +451,14 @@ function setDisconnectedUI() {
     document.getElementById("password").disabled = false;
     document.getElementById("tokenInfo").classList.add("hidden");
     document.getElementById("panelMain").classList.add("hidden");
+}
+
+function toggleSettings() {
+    const sec = document.getElementById("loginSection");
+    sec.classList.toggle("hidden");
+    if (!sec.classList.contains("hidden")) {
+        document.getElementById("detailsLogin").setAttribute("open", "true");
+    }
 }
 
 function logDebug(msg) {

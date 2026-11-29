@@ -3,7 +3,7 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Monitoreo de Alarmas - PLC SIMATIC</title>
+    <title>Alarmas - Horno Túnel #1 | Arcipascua</title>
     <!-- Estilos limpios y funcionales sin saturar de CSS -->
     <link rel="stylesheet" href="water.min.css">
     <style>
@@ -64,13 +64,17 @@
 <body>
 
     <!-- Cabecera Principal -->
-    <header>
-        <div class="flex-between">
-            <h2>Sistema de Alarmas PLC</h2>
+    <header style="margin-bottom: 18px;">
+        <div style="display: flex; align-items: center; gap: 12px;">
+            <img src="Logo.png" alt="Arcipascua" style="height: 48px; width: auto; object-fit: contain;" />
             <div>
-                <span id="connStatus" class="badge badge-warning">
-                    <span id="connDot" class="status-dot dot-connecting"></span>Iniciando...
-                </span>
+                <h2 style="margin: 0;">Arcipascua</h2>
+                <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 2px;">
+                    <small style="opacity: 0.85;">Horno Túnel #1</small>
+                    <span id="connStatus" class="badge badge-warning" style="font-size: 0.78em; padding: 2px 8px;">
+                        <span id="connDot" class="status-dot dot-connecting"></span>Iniciando...
+                    </span>
+                </div>
             </div>
         </div>
     </header>
@@ -98,16 +102,11 @@
 
     <!-- 2. PANEL PRINCIPAL DE OPERACIÓN (ALARMAS ACTIVAS) -->
     <section id="panelMain" class="hidden">
-        <div class="flex-between">
-            <h3>Alarmas en Tiempo Real</h3>
+        <div class="flex-between" style="margin-bottom: 14px;">
+            <h3 style="margin: 0;">Alarmas</h3>
             <div>
                 <span id="alarmCountBadge" class="badge badge-success">0 Alarmas Activas</span>
             </div>
-        </div>
-
-        <!-- Última actualización -->
-        <div style="margin-bottom: 12px; text-align: right;">
-            <small>Última lectura: <span id="lblLastUpdate">--:--:--</span></small>
         </div>
 
         <!-- Mensaje cuando NO hay alarmas -->
@@ -120,10 +119,8 @@
             <table id="tblActiveAlarms" class="hidden">
                 <thead>
                     <tr>
-                        <th style="width: 70px;">Bit #</th>
-                        <th>Descripción de la Alarma</th>
-                        <th style="width: 100px;">Estado</th>
-                        <th style="width: 120px;">Detectada a las</th>
+                        <th style="width: 170px;">Fecha y hora</th>
+                        <th>Descripción</th>
                     </tr>
                 </thead>
                 <tbody id="tbodyActiveAlarms">
@@ -132,6 +129,18 @@
             </table>
         </div>
     </section>
+
+    <!-- Indicador flotante de última lectura (esquina inferior izquierda) -->
+    <div style="position: fixed; bottom: 16px; left: 16px; z-index: 1000; display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 6px; background: rgba(0, 0, 0, 0.55); color: #eee; font-size: 0.8em; backdrop-filter: blur(4px);">
+        <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="10"></circle>
+            <polyline points="12 6 12 12 16 14"></polyline>
+        </svg>
+        <span>Última lectura: <strong id="lblLastUpdate">--:--:--</strong></span>
+    </div>
+
+    <!-- Botón flotante de configuración / sesión -->
+    <button id="btnSettings" type="button" onclick="toggleSettings()" title="Acceso y sesión" style="position: fixed; bottom: 16px; right: 16px; z-index: 1000; width: 44px; height: 44px; padding: 0; border-radius: 50%; font-size: 1.2em; display: flex; align-items: center; justify-content: center; box-shadow: 0 2px 8px rgba(0,0,0,0.4);">⚙️</button>
 
     <!-- Scripts locales (100% autónomos en el PLC, sin necesidad de Internet) -->
     <script src="jquery-3.7.1.min.js"></script>

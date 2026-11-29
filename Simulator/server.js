@@ -17,8 +17,8 @@ app.use(bodyParser.json());
 // ---------- In‑memory simulated PLC state ----------
 const TOTAL_ALARMS = 64;
 let dbName = 'DataFromWeb';
-let varActive = 'Alarms_Active';
-let varText = 'Alarms_Text';
+let varActive = 'AlarmBits';
+let varText = 'AlarmString';
 
 let activeBits = new Array(TOTAL_ALARMS).fill(false); // Boolean state of each alarm
 let alarmTexts = new Array(TOTAL_ALARMS).fill('');    // Text description of each alarm
@@ -44,38 +44,30 @@ function parseVar(varPath) {
     return { name: match[1], index: match[2] !== undefined ? Number(match[2]) : null };
 }
 
-// ---------- JSON‑RPC endpoint ----------
-app.post('/api/jsonrpc', (req, res) => {
-    const body = req.body;
-    const id = body.id || null;
+// ---------- JSON‑RPC endpoint (supports single & batch requests) ----------
+function handleSingleRpc(req, body) {
+    const id = body.id !== undefined ? body.id : null;
     const method = body.method;
     const params = body.params || {};
-
-    // Basic JSON‑RPC response skeleton
     const reply = { jsonrpc: '2.0', id };
 
-    // ---------- Authentication handling ----------
-    // Methods Api.Login and Api.Logout do NOT require a token
     if (method !== 'Api.Login' && method !== 'Api.Logout') {
         const tokenHeader = req.headers['x-auth-token'];
         if (!tokenHeader || !activeTokens.has(tokenHeader)) {
             reply.error = { code: 401, message: 'Invalid or missing X-Auth-Token' };
-            return res.json(reply);
+            return reply;
         }
     }
 
-    // ---------- Method dispatch ----------
     try {
         switch (method) {
-            case 'Api.Login':
-                // Very simple login – no real credential check (just for simulation)
+            case 'Api.Login': {
                 const user = params.user || 'User';
-                const pass = params.password || '';
-                // In a real PLC you would validate; here we accept any
                 const newToken = uuidv4();
                 activeTokens.add(newToken);
                 reply.result = { token: newToken, user };
                 break;
+            }
 
             case 'Api.Logout': {
                 const tokenHeader = req.headers['x-auth-token'];
@@ -88,9 +80,21 @@ app.post('/api/jsonrpc', (req, res) => {
                 const varInfo = parseVar(params.var);
                 if (!varInfo) throw new Error('Variable not recognized');
                 if (varInfo.name === varActive) {
-                    reply.result = activeBits;
+                    if (varInfo.index !== null) {
+                        const idx = varInfo.index >= 1 ? varInfo.index - 1 : varInfo.index;
+                        if (idx < 0 || idx >= TOTAL_ALARMS) throw new Error('Index out of bounds');
+                        reply.result = activeBits[idx];
+                    } else {
+                        reply.result = activeBits;
+                    }
                 } else if (varInfo.name === varText) {
-                    reply.result = alarmTexts;
+                    if (varInfo.index !== null) {
+                        const idx = varInfo.index >= 1 ? varInfo.index - 1 : varInfo.index;
+                        if (idx < 0 || idx >= TOTAL_ALARMS) throw new Error('Index out of bounds');
+                        reply.result = alarmTexts[idx];
+                    } else {
+                        reply.result = alarmTexts;
+                    }
                 } else {
                     throw new Error('Variable not supported in simulator');
                 }
@@ -119,7 +123,14 @@ app.post('/api/jsonrpc', (req, res) => {
         reply.error = { code: -32602, message: e.message };
     }
 
-    res.json(reply);
+    return reply;
+}
+
+app.post('/api/jsonrpc', (req, res) => {
+    if (Array.isArray(req.body)) {
+        return res.json(req.body.map(item => handleSingleRpc(req, item)));
+    }
+    return res.json(handleSingleRpc(req, req.body || {}));
 });
 
 // ---------- Helper HTTP endpoints (optional) ----------
