@@ -7,7 +7,16 @@
     <link rel="apple-touch-icon" sizes="180x180" href="favicon/apple-touch-icon.png">
     <link rel="icon" type="image/png" sizes="32x32" href="favicon/favicon-32x32.png">
     <link rel="icon" type="image/png" sizes="16x16" href="favicon/favicon-16x16.png">
-    <link rel="manifest" href="favicon/site.webmanifest">
+    <!-- El manifiesto PWA solo se agrega si la página se sirve por HTTP/HTTPS (PLC o simulador).
+         Con file:// el navegador bloquea su descarga y genera error en la consola. -->
+    <script>
+        if (window.location.protocol.indexOf("http") === 0) {
+            var linkManifest = document.createElement("link");
+            linkManifest.rel = "manifest";
+            linkManifest.href = "favicon/site.webmanifest";
+            document.head.appendChild(linkManifest);
+        }
+    </script>
     <!-- Estilos limpios y funcionales sin saturar de CSS -->
     <link rel="stylesheet" href="water.min.css">
     <style>
