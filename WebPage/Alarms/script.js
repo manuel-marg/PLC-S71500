@@ -11,6 +11,8 @@
  * 5. Escritura en caliente de textos de alarma hacia el DB del PLC (Modo Servicio).
  * 6. Ciclo de polling automático configurable (1 segundo).
  * 7. Botón pulsador de reset de fallas (pulso momentáneo TRUE -> FALSE en Btn_Rst_Falla_Web).
+ * 8. Relectura automática de textos: si una alarma activa no tiene descripción cargada
+ *    (p.ej. el texto se escribió en el PLC después del login), se releen los textos.
  */
 
 // ========================================================================
@@ -44,6 +46,11 @@ const VAR_TEXT_ALARMS   = "AlarmString";
 const VAR_RESET_FAULT   = "Btn_Rst_Falla_Web";
 const RESET_PULSE_MS    = 500;
 
+// Auto-relectura de textos: si una alarma activa no tiene descripción cargada, se releen
+// los textos del PLC. El cooldown evita convertir esto en una lectura cíclica constante
+// cuando un slot legítimamente no tiene texto en el DB.
+const TEXTS_RELOAD_COOLDOWN_MS = 15000;
+
 // Total de alarmas gestionadas por el sistema y su índice inicial en TIA Portal (1 para Array[1..64], 0 para Array[0..63])
 const TOTAL_ALARMS = 64;
 const ARRAY_START_INDEX = 1;
@@ -62,6 +69,7 @@ let pollingTimer = null;
 let isPollingActive = false;
 let isAuthenticating = false;
 let isResetPulsing = false; // Bloqueo anti doble-tap durante el pulso de reset de fallas
+let lastTextsReloadMs = 0;  // Marca de tiempo del último intento de relectura de textos (cooldown)
 
 // Caché en memoria de los 64 textos de alarma (descargados del PLC)
 let alarmTexts = new Array(TOTAL_ALARMS).fill("");
@@ -314,7 +322,22 @@ function readAlarmsStatus() {
             let timeStr = `${dateStr} - ${now.toLocaleTimeString()}`;
             document.getElementById("lblLastUpdate").textContent = now.toLocaleTimeString();
 
-            renderActiveAlarms(activeBits, timeStr);
+            // Auto-reparación: si hay alarmas activas cuya descripción no llegó a cargarse
+            // (p.ej. el texto se escribió en el PLC después del login de esta página),
+            // releer los textos una vez y renderizar con datos frescos. El cooldown limita
+            // los reintentos cuando un slot permanece sin texto en el DB.
+            const activosSinTexto = activeBits.some((bit, i) => bit && !(alarmTexts[i] || "").trim());
+            const cooldownVencido = (Date.now() - lastTextsReloadMs) >= TEXTS_RELOAD_COOLDOWN_MS;
+
+            if (activosSinTexto && cooldownVencido) {
+                lastTextsReloadMs = Date.now();
+                logDebug("Hay alarmas activas sin descripción cargada. Releyendo textos del PLC...");
+                loadAlarmTexts(false, function() {
+                    renderActiveAlarms(activeBits, timeStr);
+                });
+            } else {
+                renderActiveAlarms(activeBits, timeStr);
+            }
         },
         function(error) {
             logDebug(`Error leyendo estados de alarmas: ${error.message}`);
