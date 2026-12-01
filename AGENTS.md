@@ -78,8 +78,10 @@ PLC S71500/
    - Cualquier acción que active motores, válvulas, calentadores o cambie consignas críticas debe requerir confirmación explícita (diálogo modal de confirmación o mecanismo de seguridad de dos pasos).
 4. **Manejo de desconexiones y estados seguros:**
    - Si la comunicación HTTPS con el PLC falla repetidamente, la interfaz de usuario debe pasar inmediatamente a un estado visual de alerta ("Desconectado / Sin comunicación con PLC") y deshabilitar botones de control para evitar comandos accidentales con datos obsoletos.
-5. **No exponer credenciales sensibles en el código fuente:**
-   - El código front-end servido no debe incluir usuarios ni contraseñas grabados en texto plano (`hardcoded`). El operador debe ingresarlos en el formulario de login.
+5. **Credenciales predefinidas y auto-login (permitido en este proyecto):**
+   - En las aplicaciones web servidas desde el PLC de este repositorio se permite definir el usuario y la contraseña en el JavaScript (por ejemplo `DEFAULT_USER` / `DEFAULT_PASSWORD`) y activar el inicio de sesión automático (`AUTO_LOGIN = true`) para que el panel de operador quede listo sin exigir credenciales manuales.
+   - El formulario manual de inicio de sesión se conserva como respaldo, pero no es obligatorio utilizarlo.
+   - Esta excepción aplica a despliegues internos y controlados (servidor web de la CPU dentro de la red industrial); no autoriza publicar credenciales en servicios accesibles desde Internet.
 
 ---
 
