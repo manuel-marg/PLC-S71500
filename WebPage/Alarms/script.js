@@ -302,7 +302,7 @@ function loginWithCredentials(user, pass, isAutomatic = false) {
                     "No se pudo iniciar sesión automáticamente. Verifique credenciales o conexión y reintente manualmente.";
                 setDisconnectedUI();
             } else {
-                alert(`Fallo de inicio de sesión: ${error.message || "Verifique credenciales y permisos en TIA Portal"}`);
+                Notiflix.Notify.failure(`Fallo de inicio de sesión: ${error.message || "Verifique credenciales y permisos en TIA Portal"}`);
                 setDisconnectedUI();
             }
         }
@@ -315,7 +315,7 @@ function login() {
     let pass = document.getElementById("password").value;
 
     if (!user || !pass) {
-        alert("Por favor ingrese usuario y contraseña.");
+        Notiflix.Notify.warning("Por favor ingrese usuario y contraseña.");
         return;
     }
 
@@ -358,7 +358,7 @@ function manejarSesionExpirada(method, onError, detalle) {
             performAutoLogin();
         } else if (!isAuthenticating) {
             // Sin auto-login posible: avisar al operador y pasar a desconectado
-            alert("La sesión con el PLC ha expirado o no es válida. Inicie sesión nuevamente.");
+            Notiflix.Notify.warning("La sesión con el PLC ha expirado o no es válida. Inicie sesión nuevamente.");
             setDisconnectedUI();
         }
         // Con un re-login ya en curso (isAuthenticating) no se alerta ni se
@@ -746,30 +746,37 @@ function sendPlcPulse(varName, cfg) {
     if (activePulses[varName]) return;
 
     if (!sessionToken) {
-        alert("No hay sesión activa con el PLC. Inicie sesión antes de enviar el pulso.");
+        Notiflix.Notify.warning("No hay sesión activa con el PLC. Inicie sesión antes de enviar el pulso.");
         return;
     }
 
-    if (!confirm(cfg.confirmMsg)) {
-        logDebug(cfg.cancelLog);
-        return;
-    }
+    Notiflix.Confirm.show(
+        "Confirmar acción",
+        cfg.confirmMsg,
+        "Sí, ejecutar",
+        "Cancelar",
+        function() {
+            if (activePulses[varName]) return;
+            activePulses[varName] = true;
+            setPulseButtonState(cfg.btnId, true, cfg.activeTitle);
+            logDebug(cfg.startLog);
 
-    activePulses[varName] = true;
-    setPulseButtonState(cfg.btnId, true, cfg.activeTitle);
-    logDebug(cfg.startLog);
-
-    writePlcBool(varName, true, function() {
-        logDebug(cfg.activatedLog);
-        setTimeout(function() {
-            releasePlcPulse(varName, cfg, 0);
-        }, RESET_PULSE_MS);
-    }, function(error) {
-        activePulses[varName] = false;
-        setPulseButtonState(cfg.btnId, false, cfg.idleTitle);
-        logDebug(cfg.activateErrorLog + (error.message || error) + ". No se envió ningún pulso.");
-        alert(cfg.activateErrorAlert + "\n" + (error.message || "Error desconocido"));
-    });
+            writePlcBool(varName, true, function() {
+                logDebug(cfg.activatedLog);
+                setTimeout(function() {
+                    releasePlcPulse(varName, cfg, 0);
+                }, RESET_PULSE_MS);
+            }, function(error) {
+                activePulses[varName] = false;
+                setPulseButtonState(cfg.btnId, false, cfg.idleTitle);
+                logDebug(cfg.activateErrorLog + (error.message || error) + ". No se envió ningún pulso.");
+                Notiflix.Report.failure("Error al enviar pulso", cfg.activateErrorAlert + "\n" + (error.message || "Error desconocido"), "Cerrar");
+            });
+        },
+        function() {
+            logDebug(cfg.cancelLog);
+        }
+    );
 }
 
 // Devuelve el bit a FALSE. Es la parte crítica: nunca dejarlo pegado en TRUE,
@@ -794,7 +801,7 @@ function releasePlcPulse(varName, cfg, attempt) {
             activePulses[varName] = false;
             setPulseButtonState(cfg.btnId, false, cfg.idleTitle);
             logDebug(cfg.releaseFailLog);
-            alert(cfg.releaseFailAlert);
+            Notiflix.Report.failure("Error crítico", cfg.releaseFailAlert, "Cerrar");
         }
     });
 }
@@ -805,7 +812,7 @@ function pulseResetFalla() {
         btnId: "btnResetFallas",
         idleTitle: "Reset de fallas (pulso al PLC)",
         activeTitle: "Enviando pulso de reset...",
-        confirmMsg: "¿Confirma el RESET de fallas en el PLC?\n\nSe enviará un pulso al bit Btn_Rst_Falla_Web (500 ms en TRUE).",
+        confirmMsg: "¿Confirma el RESET de fallas en el PLC?",
         cancelLog: "Reset de fallas cancelado por el operador.",
         startLog: "[RESET] Pulso de reset de fallas: Btn_Rst_Falla_Web = TRUE...",
         activatedLog: `[RESET] Bit activado. Volviendo a FALSE en ${RESET_PULSE_MS} ms...`,
@@ -829,7 +836,7 @@ function pulseForzarEmpuje() {
         btnId: "btnForzarEmpuje",
         idleTitle: "Forzar empuje (pulso al PLC)",
         activeTitle: "Enviando pulso de empuje...",
-        confirmMsg: "¿Confirma FORZAR EL EMPUJE del vagón en el PLC?\n\nSe enviará un pulso al bit Btn_Empuje_Web (500 ms en TRUE). El PLC ejecutará el empuje de inmediato.",
+        confirmMsg: "¿Confirma FORZAR EL EMPUJE del vagón en el PLC?",
         cancelLog: "Forzar empuje cancelado por el operador.",
         startLog: "[EMPUJE] Pulso de forzar empuje: Btn_Empuje_Web = TRUE...",
         activatedLog: `[EMPUJE] Bit activado. Volviendo a FALSE en ${RESET_PULSE_MS} ms...`,
