@@ -258,9 +258,20 @@ app.post('/api/jsonrpc', (req, res) => {
         });
     }
     if (Array.isArray(req.body)) {
-        return res.json(req.body.map(item => handleSingleRpc(req, item)));
+        const replies = req.body.map(item => handleSingleRpc(req, item));
+        // Igual que el PLC real: token inválido/ausente -> HTTP 401
+        // (no un HTTP 200 con el error JSON-RPC dentro del cuerpo)
+        if (replies.some(r => r && r.error && r.error.code === 401)) {
+            return res.status(401).json(replies);
+        }
+        return res.json(replies);
     }
-    return res.json(handleSingleRpc(req, req.body || {}));
+    const reply = handleSingleRpc(req, req.body || {});
+    // Igual que el PLC real: token inválido/ausente -> HTTP 401
+    if (reply && reply.error && reply.error.code === 401) {
+        return res.status(401).json(reply);
+    }
+    return res.json(reply);
 });
 
 // ---------- Helper HTTP endpoints (optional) ----------

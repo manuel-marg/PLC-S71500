@@ -128,6 +128,13 @@
             Todo Normal: No hay ninguna alarma activa en el proceso.
         </div>
 
+        <!-- Banner de estado seguro: sin comunicación con el PLC (fallos repetidos).
+             Reemplaza a la tabla/banner de alarmas mientras dure la caída. -->
+        <div id="commsDownBanner" class="badge badge-danger hidden" style="width: 100%; box-sizing: border-box; padding: 15px; text-align: center; margin-bottom: 15px;">
+            Sin comunicación con el PLC. Los datos en pantalla pueden estar obsoletos;
+            los controles críticos están deshabilitados. Reintentando automáticamente...
+        </div>
+
         <!-- Tabla de Alarmas Activas -->
         <div class="table-responsive">
             <table id="tblActiveAlarms" class="hidden">

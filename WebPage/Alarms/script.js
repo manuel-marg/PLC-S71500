@@ -20,6 +20,10 @@
  *     lectura) mostrado junto al indicador de última lectura.
  * 11. Botón pulsador para FORZAR el empuje del vagón (pulso momentáneo en Btn_Empuje_Web,
  *     consumido por flanco en el PLC; acción crítica con confirmación previa).
+ * 12. Estado seguro ante fallos de comunicación (AGENTS.md §4.4): tras 3 fallos de
+ *     transporte consecutivos la UI pasa a "Sin comunicación con el PLC" (badge de
+ *     alerta, banner propio, tabla oculta y controles críticos deshabilitados); el
+ *     polling continúa y la recuperación es automática al volver la comunicación.
  */
 
 // ========================================================================
@@ -73,6 +77,12 @@ const VAR_FORCE_PUSH = "Btn_Empuje_Web";
 // no existen en el DB del PLC (la lectura se reintenta con cada ciclo de polling).
 const COUNTDOWN_ERROR_LOG_COOLDOWN_MS = 15000;
 
+// Estado seguro ante fallos de comunicación (AGENTS.md §4.4): tras este número de
+// fallos de transporte CONSECUTIVOS (≈ segundos con el polling de 1 s), la interfaz
+// pasa a estado de alerta "Sin comunicación con el PLC" y se deshabilitan los
+// controles críticos para evitar comandos con datos obsoletos.
+const COMMS_FAIL_THRESHOLD = 3;
+
 // Auto-relectura de textos: si una alarma activa no tiene descripción cargada, se releen
 // los textos del PLC. El cooldown evita convertir esto en una lectura cíclica constante
 // cuando un slot legítimamente no tiene texto en el DB.
@@ -105,6 +115,10 @@ let lastCountdownErrorLogMs = 0; // Cooldown del log de error de lectura del emp
 
 // Pulsos de escritura en curso por variable (anti doble-tap: una entrada por bit pulsador)
 const activePulses = {};
+
+// Estado de comunicación con el PLC (detección de caídas y recuperación automática)
+let consecutiveCommsFails = 0; // Fallos de transporte consecutivos del polling
+let isCommsDown = false;       // true = estado de alerta "Sin comunicación" activo
 
 // Caché en memoria de los 64 textos de alarma (descargados del PLC)
 let alarmTexts = new Array(TOTAL_ALARMS).fill("");
@@ -170,6 +184,12 @@ function sendJsonRpcRequest(method, params, onSuccess, onError) {
         success: function(response) {
             if (response.error) {
                 logDebug(`[ERROR] ${method}: ${response.error.message} (Código ${response.error.code})`);
+                // Sesión expirada reportada como error JSON-RPC (cuerpo HTTP 200):
+                // mismo tratamiento que un HTTP 401.
+                if (response.error.code === 401) {
+                    manejarSesionExpirada(method, onError, "error JSON-RPC 401");
+                    return;
+                }
                 if (onError) onError(response.error);
             } else {
                 logDebug(`[RX OK] ${method}`);
@@ -178,36 +198,64 @@ function sendJsonRpcRequest(method, params, onSuccess, onError) {
         },
         error: function(xhr, status, error) {
             logDebug(`[HTTP FAIL] ${method}: ${status} - ${error}`);
-            
+
             // Si el token expiró (401 Unauthorized)
             if (xhr.status === 401) {
-                logDebug("Aviso: Token de sesión expirado.");
-
-                // Re-autenticación silenciosa en segundo plano, salvo para Api.Logout:
-                // si el usuario cerró sesión, la sesión NO debe resucitarse.
-                if (method !== "Api.Logout") {
-                    if (AUTO_LOGIN && !isAuthenticating) {
-                        logDebug("Renovando sesión automáticamente con el PLC...");
-                        loginWithCredentials(DEFAULT_USER, DEFAULT_PASSWORD, true);
-                    } else if (!isAuthenticating) {
-                        // Sin auto-login posible: avisar al operador y pasar a desconectado
-                        alert("La sesión con el PLC ha expirado o no es válida. Inicie sesión nuevamente.");
-                        setDisconnectedUI();
-                    }
-                    // Con un re-login ya en curso (isAuthenticating) no se alerta ni se
-                    // desconecta: el token nuevo estará disponible en unos instantes.
-                }
-
-                // SIEMPRE informar al llamador: los pulsadores liberan su bloqueo,
-                // re-habilitan su botón y los reintentos del release recuperan el bit
-                // (encuentran el token nuevo cuando el re-login termina).
-                if (onError) onError({ code: xhr.status, message: "Sesión expirada; re-autenticando automáticamente" });
+                manejarSesionExpirada(method, onError, "HTTP 401");
                 return;
             }
 
             if (onError) onError({ code: xhr.status, message: error });
         }
     });
+}
+
+
+// ========================================================================
+// 4.b ESTADO DE COMUNICACIÓN: FALLOS REPETIDOS -> ESTADO SEGURO (AGENTS.md §4.4)
+// ========================================================================
+// Solo cuentan los fallos de TRANSPORTE (PLC caído, red, timeout). Los errores
+// JSON-RPC de variables (p.ej. AlarmTime aún sin crear en el DB) no significan
+// pérdida de comunicación y no alteran este estado.
+function registrarFallaComms(contexto) {
+    consecutiveCommsFails++;
+    if (isCommsDown) return; // Estado de alerta ya activo; el polling sigue buscando recuperación
+
+    logDebug(`Fallo de comunicación con el PLC (${consecutiveCommsFails}/${COMMS_FAIL_THRESHOLD}): ${contexto}.`);
+    if (consecutiveCommsFails >= COMMS_FAIL_THRESHOLD) {
+        isCommsDown = true;
+        setCommsDownUI();
+    }
+}
+
+function registrarExitoComms() {
+    consecutiveCommsFails = 0;
+    if (isCommsDown) {
+        isCommsDown = false;
+        logDebug("Comunicación con el PLC restablecida.");
+        // Reconexión automática: restaurar estado conectado sin exigir nuevo login
+        // (el token siguió siendo válido; si el PLC reinició, el 401 ya disparó el re-login)
+        if (sessionToken) {
+            setConnectedUI(currentUser || DEFAULT_USER);
+        }
+    }
+}
+
+// Estado visual de alerta: badge rojo, banner de sin comunicación, sin tabla de
+// alarmas (los datos en pantalla están obsoletos) y controles críticos deshabilitados.
+// El polling NO se detiene: es el mecanismo que detecta la recuperación.
+function setCommsDownUI() {
+    document.getElementById("connStatus").className = "badge badge-danger";
+    document.getElementById("connStatus").innerHTML = '<span class="status-dot dot-offline"></span>Sin comunicación con el PLC';
+
+    document.getElementById("commsDownBanner").classList.remove("hidden");
+    document.getElementById("noAlarmsBanner").classList.add("hidden");
+    document.getElementById("tblActiveAlarms").classList.add("hidden");
+
+    // Controles críticos fuera de servicio hasta que la comunicación se restablezca
+    setPulseButtonState("btnResetFallas", true, "Sin comunicación con el PLC");
+    setPulseButtonState("btnForzarEmpuje", true, "Sin comunicación con el PLC");
+    renderEmpujeCountdown(null);
 }
 
 
@@ -294,6 +342,35 @@ function performAutoLogin() {
     loginWithCredentials(DEFAULT_USER, DEFAULT_PASSWORD, true);
 }
 
+// Tratamiento común de sesión expirada, tanto para HTTP 401 como para un error
+// JSON-RPC con código 401 (p.ej. un servidor intermedio que serializa el 401 en
+// el cuerpo de una respuesta HTTP 200). La comunicación funciona (el servidor
+// respondió): NO cuenta como fallo de transporte para el estado "Sin comunicación".
+function manejarSesionExpirada(method, onError, detalle) {
+    logDebug(`Aviso: Token de sesión expirado (${detalle}).`);
+    sessionToken = "";
+
+    // Re-autenticación silenciosa en segundo plano, salvo para Api.Logout:
+    // si el usuario cerró sesión, la sesión NO debe resucitarse.
+    if (method !== "Api.Logout") {
+        if (AUTO_LOGIN && !isAuthenticating) {
+            logDebug("Renovando sesión automáticamente con el PLC...");
+            performAutoLogin();
+        } else if (!isAuthenticating) {
+            // Sin auto-login posible: avisar al operador y pasar a desconectado
+            alert("La sesión con el PLC ha expirado o no es válida. Inicie sesión nuevamente.");
+            setDisconnectedUI();
+        }
+        // Con un re-login ya en curso (isAuthenticating) no se alerta ni se
+        // desconecta: el token nuevo estará disponible en unos instantes.
+    }
+
+    // SIEMPRE informar al llamador (esFallaComms=false): los pulsadores liberan
+    // su bloqueo, re-habilitan su botón y los reintentos del release recuperan
+    // el bit (encuentran el token nuevo cuando el re-login termina).
+    if (onError) onError({ code: 401, message: "Sesión expirada; re-autenticando automáticamente" }, false);
+}
+
 
 // ========================================================================
 // 6. LECTURA DE ARREGLOS DEL PLC (lectura por lote JSON-RPC 2.0 Batch)
@@ -304,6 +381,9 @@ function performAutoLogin() {
 //   reduciendo la carga sobre la CPU (p.ej. solo las alarmas recién activadas).
 // onSuccess recibe (values, internalIndices): values[i] corresponde a internalIndices[i]
 // (internalIndices es null cuando se leyó el arreglo completo).
+// onError recibe (error, esFallaComms): esFallaComms=true cuando el fallo es de
+// TRANSPORTE (red/timeout/respuesta anómala) y false cuando es un error JSON-RPC de
+// una variable (p.ej. aún no existe en el DB, con la comunicación funcionando).
 function readArrayBatch(varName, onSuccess, onError, indices = null) {
     const internalIndices = (Array.isArray(indices) && indices.length > 0)
         ? indices
@@ -329,14 +409,20 @@ function readArrayBatch(varName, onSuccess, onError, indices = null) {
         timeout: 5000,
         success: function(responses) {
             if (!Array.isArray(responses)) {
-                if (onError) onError({ message: "La respuesta batch no es un arreglo válido." });
+                if (onError) onError({ message: "La respuesta batch no es un arreglo válido." }, true);
                 return;
             }
             const values = new Array(plcIndices.length).fill(null);
             for (const item of responses) {
                 if (item && typeof item.id === "number" && item.id >= 1 && item.id <= plcIndices.length) {
                     if (item.error) {
-                        if (onError) onError(item.error);
+                        // Sesión expirada reportada como error JSON-RPC (cuerpo HTTP 200):
+                        // mismo tratamiento que un HTTP 401.
+                        if (item.error.code === 401) {
+                            manejarSesionExpirada("PlcProgram.Read", onError, "error JSON-RPC 401");
+                            return;
+                        }
+                        if (onError) onError(item.error, false);
                         return;
                     }
                     values[item.id - 1] = item.result;
@@ -346,11 +432,11 @@ function readArrayBatch(varName, onSuccess, onError, indices = null) {
         },
         error: function(xhr, status, err) {
             if (xhr.status === 401) {
-                logDebug("Sesión expirada (HTTP 401). Intentando re-autenticar...");
-                sessionToken = null;
-                if (AUTO_LOGIN) performAutoLogin();
+                // El servidor respondió: la comunicación funciona, el token no es válido
+                manejarSesionExpirada("PlcProgram.Read", onError, "HTTP 401");
+                return;
             }
-            if (onError) onError({ message: `Error de red (${xhr.status || status}): ${err}` });
+            if (onError) onError({ message: `Error de red (${xhr.status || status}): ${err}` }, true);
         }
     });
 }
@@ -455,6 +541,10 @@ function readAlarmsStatus() {
             let dateStr = now.toLocaleDateString(undefined, { day: "2-digit", month: "2-digit", year: "2-digit" });
             let timeStr = `${dateStr} - ${now.toLocaleTimeString()}`;
 
+            // Comunicación OK: resetea el contador de fallos y recupera el estado
+            // conectado si la interfaz estaba en alerta (antes de renderizar datos frescos)
+            registrarExitoComms();
+
             // Limpia la caché de fechas del PLC de las alarmas que pasaron a inactivas
             for (let i = 0; i < TOTAL_ALARMS; i++) {
                 if (!activeBits[i]) alarmPlcTimes[i] = null;
@@ -495,7 +585,8 @@ function readAlarmsStatus() {
                 renderNow();
             }
         },
-        function(error) {
+        function(error, esFallaComms) {
+            if (esFallaComms) registrarFallaComms("lectura de estados de alarmas");
             logDebug(`Error leyendo estados de alarmas: ${error.message}`);
         }
     );
@@ -774,13 +865,25 @@ function readEmpujeCountdown() {
         data: JSON.stringify(batchPayload),
         timeout: 5000,
         success: function(responses) {
+            // Respuesta anómala del transporte (no-array o longitud incorrecta):
+            // la comunicación no está respondiendo como se espera
             if (!Array.isArray(responses) || responses.length !== countdownVars.length) {
+                registrarFallaComms("lectura del tiempo de empuje (respuesta anómala)");
                 countdownUnavailable();
                 return;
             }
             const values = [];
             for (const item of responses) {
+                // Error JSON-RPC de una variable (p.ej. aún no existe en el DB):
+                // la comunicación funciona, no cuenta como fallo de transporte
                 if (!item || item.error) {
+                    // Sesión expirada reportada como error JSON-RPC (cuerpo HTTP 200):
+                    // mismo tratamiento que un HTTP 401.
+                    if (item && item.error && item.error.code === 401) {
+                        manejarSesionExpirada("PlcProgram.Read", null, "error JSON-RPC 401");
+                        countdownUnavailable({ message: "Sesión expirada" });
+                        return;
+                    }
                     countdownUnavailable(item && item.error);
                     return;
                 }
@@ -791,9 +894,17 @@ function readEmpujeCountdown() {
                 countdownUnavailable();
                 return;
             }
+            registrarExitoComms();
             renderEmpujeCountdown(values[0], values[1], values[2]);
         },
         error: function(xhr, status, err) {
+            if (xhr.status === 401) {
+                // El servidor respondió: comunicación OK, token inválido
+                manejarSesionExpirada("PlcProgram.Read", null, "HTTP 401");
+                countdownUnavailable({ message: "Sesión expirada" });
+                return;
+            }
+            registrarFallaComms("lectura del tiempo de empuje");
             countdownUnavailable({ message: `Error de red (${xhr.status || status}): ${err}` });
         }
     });
@@ -835,7 +946,12 @@ function setConnectedUI(user) {
     document.getElementById("connectingBanner").classList.add("hidden");
     document.getElementById("connStatus").className = "badge badge-success";
     document.getElementById("connStatus").innerHTML = `<span class="status-dot dot-online"></span>Conectado (${user})`;
-    
+
+    // Restaurar el estado de comunicación y los controles críticos
+    // (llamado tanto al iniciar sesión como al recuperarse de una desconexión)
+    document.getElementById("commsDownBanner").classList.add("hidden");
+    setPulseButtonState("btnResetFallas", false, "Reset de fallas (pulso al PLC)");
+    setPulseButtonState("btnForzarEmpuje", false, "Forzar empuje (pulso al PLC)");
     // Configurar sección de login/sesión
     document.getElementById("loginSection").classList.add("hidden");
     document.getElementById("detailsLogin").setAttribute("open", "true"); // Listo para cuando se abra con la tuerca
@@ -855,6 +971,10 @@ function setConnectedUI(user) {
 function setDisconnectedUI() {
     sessionToken = "";
     currentUser = "";
+    // Reset de la máquina de estado de comunicación (desconexión manual del operador)
+    consecutiveCommsFails = 0;
+    isCommsDown = false;
+    document.getElementById("commsDownBanner").classList.add("hidden");
     document.getElementById("connStatus").className = "badge badge-muted";
     document.getElementById("connStatus").innerHTML = '<span class="status-dot dot-offline"></span>Desconectado';
     document.getElementById("loginSection").classList.remove("hidden");
