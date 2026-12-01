@@ -413,6 +413,7 @@ function readArrayBatch(varName, onSuccess, onError, indices = null) {
                 return;
             }
             const values = new Array(plcIndices.length).fill(null);
+            const receivedIds = new Set();
             for (const item of responses) {
                 if (item && typeof item.id === "number" && item.id >= 1 && item.id <= plcIndices.length) {
                     if (item.error) {
@@ -426,7 +427,12 @@ function readArrayBatch(varName, onSuccess, onError, indices = null) {
                         return;
                     }
                     values[item.id - 1] = item.result;
+                    receivedIds.add(item.id);
                 }
+            }
+            if (receivedIds.size !== plcIndices.length) {
+                if (onError) onError({ message: `Respuesta batch incompleta (${receivedIds.size}/${plcIndices.length} elementos).` }, true);
+                return;
             }
             if (onSuccess) onSuccess(values, Array.isArray(indices) && indices.length > 0 ? indices : null);
         },
@@ -478,8 +484,10 @@ function parseDtl(value) {
             return k ? Number(value[k]) : NaN;
         };
         const y = num("year"), mo = num("month"), d = num("day");
-        if (!isFinite(y) || !isFinite(mo) || !isFinite(d) || y <= 0 || mo < 1 || d < 1) return null;
-        return new Date(y, mo - 1, d, num("hour") || 0, num("minute") || 0, num("second") || 0);
+        if (!isFinite(y) || !isFinite(mo) || !isFinite(d) || y <= 0 || mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+        const dt = new Date(y, mo - 1, d, num("hour") || 0, num("minute") || 0, num("second") || 0);
+        if (dt.getFullYear() !== y || dt.getMonth() !== mo - 1 || dt.getDate() !== d) return null;
+        return dt;
     }
 
     if (typeof value === "string") {
@@ -872,7 +880,8 @@ function readEmpujeCountdown() {
                 countdownUnavailable();
                 return;
             }
-            const values = [];
+            const values = new Array(countdownVars.length).fill(null);
+            const receivedIds = new Set();
             for (const item of responses) {
                 // Error JSON-RPC de una variable (p.ej. aún no existe en el DB):
                 // la comunicación funciona, no cuenta como fallo de transporte
@@ -887,6 +896,11 @@ function readEmpujeCountdown() {
                     countdownUnavailable(item && item.error);
                     return;
                 }
+                if (typeof item.id !== "number" || item.id < 1 || item.id > countdownVars.length) {
+                    registrarFallaComms("lectura del tiempo de empuje (id inválido en respuesta)");
+                    countdownUnavailable();
+                    return;
+                }
                 // Validación estricta ANTES de convertir: el PLC debe devolver un
                 // número entero (Int en modo "simple"). Number(null), Number("") y
                 // Number(false) dan 0 e inducirían a mostrar "00:00:00" (empuje
@@ -896,7 +910,13 @@ function readEmpujeCountdown() {
                     countdownUnavailable({ message: "Valor no numérico en las variables del tiempo de empuje" });
                     return;
                 }
-                values.push(v);
+                values[item.id - 1] = v;
+                receivedIds.add(item.id);
+            }
+            if (receivedIds.size !== countdownVars.length) {
+                registrarFallaComms("lectura del tiempo de empuje (respuesta incompleta)");
+                countdownUnavailable();
+                return;
             }
             // Rangos válidos: horas 0-999, minutos y segundos 0-59.
             // Un valor absurdo (p.ej. 99:99:99) también es un DB mal configurado.
@@ -980,6 +1000,7 @@ function setConnectedUI(user) {
 }
 
 function setDisconnectedUI() {
+    stopPolling();
     sessionToken = "";
     currentUser = "";
     // Reset de la máquina de estado de comunicación (desconexión manual del operador)
