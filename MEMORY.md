@@ -82,3 +82,7 @@ Para que la Web API funcione correctamente con la aplicación web:
 5. **Patrón de botones pulsadores web (`Btn_*_Web`):**
    - Toda acción crítica desde la web (reset de fallas, forzar empuje, futuros comandos) usa el mecanismo compartido `sendPlcPulse()` / `releasePlcPulse()` de `WebPage/Alarms/script.js`: confirmación previa (`confirm()`), Write TRUE, espera de 500 ms, Write FALSE con hasta 3 reintentos (nunca dejar el bit pegado en TRUE) y bloqueo anti doble-tap por variable (`activePulses`).
    - El PLC SIEMPRE consume estos bits por flanco (R_TRIG); un pulso = una sola acción.
+6. **Manejo de HTTP 401 en `sendJsonRpcRequest` (lección de robustez):**
+   - Ante un 401 el handler SIEMPRE invoca `onError` además de lanzar el re-login silencioso: si solo re-autenticara y retornara, los pulsadores quedarían con el bloqueo `activePulses` colgado (botón deshabilitado) y el `releasePlcPulse` perdería la cadena de reintentos dejando el bit pegado en TRUE en el DB (sin flanco nuevo, la acción no se puede repetir).
+   - `Api.Logout` está excluido del re-login automático: si el operador cerró sesión, la sesión no debe resucitarse.
+   - Verificado con inyección de fallas del simulador: `/debug/fail401?count=N` responde 401 en las próximas N peticiones JSON-RPC.

@@ -182,16 +182,27 @@ function sendJsonRpcRequest(method, params, onSuccess, onError) {
             // Si el token expiró (401 Unauthorized)
             if (xhr.status === 401) {
                 logDebug("Aviso: Token de sesión expirado.");
-                
-                // Si el auto-login está activado, re-autenticar silenciosamente en segundo plano
-                if (AUTO_LOGIN && !isAuthenticating) {
-                    logDebug("Renovando sesión automáticamente con el PLC...");
-                    loginWithCredentials(DEFAULT_USER, DEFAULT_PASSWORD, true);
-                    return;
-                } else {
-                    alert("La sesión con el PLC ha expirado o no es válida. Inicie sesión nuevamente.");
-                    setDisconnectedUI();
+
+                // Re-autenticación silenciosa en segundo plano, salvo para Api.Logout:
+                // si el usuario cerró sesión, la sesión NO debe resucitarse.
+                if (method !== "Api.Logout") {
+                    if (AUTO_LOGIN && !isAuthenticating) {
+                        logDebug("Renovando sesión automáticamente con el PLC...");
+                        loginWithCredentials(DEFAULT_USER, DEFAULT_PASSWORD, true);
+                    } else if (!isAuthenticating) {
+                        // Sin auto-login posible: avisar al operador y pasar a desconectado
+                        alert("La sesión con el PLC ha expirado o no es válida. Inicie sesión nuevamente.");
+                        setDisconnectedUI();
+                    }
+                    // Con un re-login ya en curso (isAuthenticating) no se alerta ni se
+                    // desconecta: el token nuevo estará disponible en unos instantes.
                 }
+
+                // SIEMPRE informar al llamador: los pulsadores liberan su bloqueo,
+                // re-habilitan su botón y los reintentos del release recuperan el bit
+                // (encuentran el token nuevo cuando el re-login termina).
+                if (onError) onError({ code: xhr.status, message: "Sesión expirada; re-autenticando automáticamente" });
+                return;
             }
 
             if (onError) onError({ code: xhr.status, message: error });

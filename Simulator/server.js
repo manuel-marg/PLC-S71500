@@ -238,7 +238,25 @@ function handleSingleRpc(req, body) {
     return reply;
 }
 
+// ---------- Inyección de fallas para probar el manejo de 401 en la web ----------
+// /debug/fail401?count=N -> las próximas N peticiones JSON-RPC responden HTTP 401
+// (simula la expiración del token en medio de una secuencia, p.ej. un pulso)
+let fail401Remaining = 0;
+app.get('/debug/fail401', (req, res) => {
+    const n = Math.max(1, Math.min(100, Number(req.query.count) || 1));
+    fail401Remaining = n;
+    res.send(`Las próximas ${n} petición(es) JSON-RPC responderán HTTP 401`);
+});
+
 app.post('/api/jsonrpc', (req, res) => {
+    if (fail401Remaining > 0) {
+        fail401Remaining--;
+        return res.status(401).json({
+            jsonrpc: '2.0',
+            id: null,
+            error: { code: 401, message: 'Invalid or missing X-Auth-Token (falla inyectada de prueba)' }
+        });
+    }
     if (Array.isArray(req.body)) {
         return res.json(req.body.map(item => handleSingleRpc(req, item)));
     }
