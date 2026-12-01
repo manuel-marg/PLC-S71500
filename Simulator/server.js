@@ -178,13 +178,13 @@ function handleSingleRpc(req, body) {
                     reply.result = resetFallaBit;
                 } else if (varInfo.name === varEmpujeHoras) {
                     if (varInfo.index !== null) throw new Error(`${varEmpujeHoras} es un entero escalar (sin índice)`);
-                    reply.result = Math.floor(empujeRestanteS / 3600);
+                    reply.result = empujeOverrides[0] !== undefined ? empujeOverrides[0] : Math.floor(empujeRestanteS / 3600);
                 } else if (varInfo.name === varEmpujeMinutos) {
                     if (varInfo.index !== null) throw new Error(`${varEmpujeMinutos} es un entero escalar (sin índice)`);
-                    reply.result = Math.floor((empujeRestanteS % 3600) / 60);
+                    reply.result = empujeOverrides[1] !== undefined ? empujeOverrides[1] : Math.floor((empujeRestanteS % 3600) / 60);
                 } else if (varInfo.name === varEmpujeSegundos) {
                     if (varInfo.index !== null) throw new Error(`${varEmpujeSegundos} es un entero escalar (sin índice)`);
-                    reply.result = empujeRestanteS % 60;
+                    reply.result = empujeOverrides[2] !== undefined ? empujeOverrides[2] : empujeRestanteS % 60;
                 } else if (varInfo.name === varEmpujeBit) {
                     if (varInfo.index !== null) throw new Error('Btn_Empuje_Web es un Bool escalar (sin índice)');
                     reply.result = empujeBit;
@@ -319,6 +319,36 @@ app.get('/debug/setEmpuje', (req, res) => {
     }
     empujeRestanteS = h * 3600 + m * 60 + s;
     res.send(`Tiempo restante de empuje fijado a ${fmtSegundos(empujeRestanteS)}`);
+});
+
+// /debug/empujeInvalido?pos=0|1|2&raw=... -> inyecta un valor crudo en la lectura de
+// Empuje_Rest_[Horas|Minutos|Segundos] para probar la validación estricta del countdown:
+//   raw=null  -> result null      raw=false -> result false      raw=vacio -> result ""
+//   raw=float -> result 1.5       raw=<n>   -> número (p.ej. 99, -5)   raw=<texto> -> string
+// /debug/empujeInvalido?clear=1 -> limpia todas las inyecciones
+let empujeOverrides = [undefined, undefined, undefined];
+app.get('/debug/empujeInvalido', (req, res) => {
+    if (req.query.clear) {
+        empujeOverrides = [undefined, undefined, undefined];
+        return res.send('Inyecciones de empuje limpiadas');
+    }
+    const pos = Number(req.query.pos);
+    if (!Number.isInteger(pos) || pos < 0 || pos > 2) {
+        return res.status(400).send('pos debe ser 0 (horas), 1 (minutos) o 2 (segundos)');
+    }
+    if (req.query.raw === undefined) {
+        return res.status(400).send('Falta raw (null|false|vacio|float|<numero>|<texto>) o clear=1');
+    }
+    const raw = String(req.query.raw);
+    let val;
+    if (raw === 'null') val = null;
+    else if (raw === 'false') val = false;
+    else if (raw === 'vacio') val = '';
+    else if (raw === 'float') val = 1.5;
+    else if (raw !== '' && Number.isFinite(Number(raw))) val = Number(raw);
+    else val = raw;
+    empujeOverrides[pos] = val;
+    res.send(`Empuje pos ${pos} devolverá ${JSON.stringify(val)} en las próximas lecturas (limpiar con ?clear=1)`);
 });
 
 // ---------- Simulator configuration endpoints ----------

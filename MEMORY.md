@@ -91,3 +91,7 @@ Para que la Web API funcione correctamente con la aplicación web:
    - Al llegar al umbral: badge y banner rojos "Sin comunicación con el PLC", tabla de alarmas oculta (no mostrar datos obsoletos), botones RESET/FORZAR EMPUJE deshabilitados y countdown en `--:--:--`. El polling NO se detiene (es el mecanismo que detecta la recuperación).
    - La recuperación es automática: una lectura exitosa restablece el estado conectado; un HTTP 401 dispara el re-login silencioso (helper común `manejarSesionExpirada`).
    - Fidelidad del simulador: ante token inválido/ausente, `Simulator/server.js` responde **HTTP 401** (igual que el PLC real), NO un HTTP 200 con el error JSON-RPC en el cuerpo; así el flujo de re-login de la web se prueba en condiciones reales.
+8. **Validación estricta del countdown de empuje (lección de robustez):**
+   - `Number(null)`, `Number("")` y `Number(false)` dan `0`: convertir antes de validar haría pasar una variable vacía/mal tipada del DB como `00:00:00` (empuje inminente falso). Validar SIEMPRE el tipo crudo primero (`typeof v === "number" && Number.isInteger(v)`) y luego el rango (horas 0-999, minutos/segundos 0-59; un `99:99:99` también es un DB mal configurado).
+   - Un valor no numérico o fuera de rango NO cuenta como fallo de transporte (la comunicación funciona): muestra `--:--:--` con log de cooldown, sin tocar el contador de caída de comunicación.
+   - Verificado con inyección de valores crudos del simulador: `/debug/empujeInvalido?pos=0|1|2&raw=null|false|vacio|float|<numero>|<texto>` (limpiar con `?clear=1`).

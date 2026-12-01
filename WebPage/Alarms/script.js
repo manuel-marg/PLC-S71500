@@ -887,15 +887,26 @@ function readEmpujeCountdown() {
                     countdownUnavailable(item && item.error);
                     return;
                 }
-                values.push(Number(item.result));
+                // Validación estricta ANTES de convertir: el PLC debe devolver un
+                // número entero (Int en modo "simple"). Number(null), Number("") y
+                // Number(false) dan 0 e inducirían a mostrar "00:00:00" (empuje
+                // inminente falso) ante una variable vacía o mal tipada en el DB.
+                const v = item.result;
+                if (typeof v !== "number" || !Number.isInteger(v)) {
+                    countdownUnavailable({ message: "Valor no numérico en las variables del tiempo de empuje" });
+                    return;
+                }
+                values.push(v);
             }
-            // Validación estricta: enteros no negativos (Int con signo en el PLC)
-            if (!values.every(Number.isFinite) || values.some(v => v < 0)) {
-                countdownUnavailable();
+            // Rangos válidos: horas 0-999, minutos y segundos 0-59.
+            // Un valor absurdo (p.ej. 99:99:99) también es un DB mal configurado.
+            const [h, m, s] = values;
+            if (h < 0 || h > 999 || m < 0 || m > 59 || s < 0 || s > 59) {
+                countdownUnavailable({ message: `Tiempo de empuje fuera de rango (${values.join(":")})` });
                 return;
             }
             registrarExitoComms();
-            renderEmpujeCountdown(values[0], values[1], values[2]);
+            renderEmpujeCountdown(h, m, s);
         },
         error: function(xhr, status, err) {
             if (xhr.status === 401) {
