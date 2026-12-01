@@ -42,9 +42,10 @@ Para que la Web API funcione correctamente con la aplicación web:
    - Asignar este rol al usuario que se conectará desde la web.
 4. **Bloques de Datos (Data Blocks - DB):**
    - Nombre por defecto: `DataFromWeb` (o `DB_Alarms`).
-   - Variables requeridas para la aplicación de alarmas:
-     - `Alarms_Active`: `Array[0..63] of Bool` (Lectura cíclica en bloque de los 64 bits de estado de alarma).
-     - `Alarms_Text`: `Array[0..63] of String[40]` (Descripciones textuales de las alarmas, lectura al iniciar y escritura bajo demanda).
+   - Variables requeridas para la aplicación de alarmas (arreglos con índice base 1):
+     - `AlarmBits`: `Array[1..64] of Bool` (Lectura cíclica en lote de los 64 bits de estado de alarma).
+     - `AlarmString`: `Array[1..64] of String[40]` (Descripciones textuales de las alarmas, lectura al iniciar y escritura bajo demanda).
+     - `AlarmTime`: `Array[1..64] of DTL` (Fecha y hora REAL de activación de cada alarma; el PLC la estampa en el flanco de subida y la web solo la lee. La columna "Fecha y hora" de la web se alimenta de este arreglo).
    - **Atributos obligatorios en TIA Portal:** Marcar casillas `Accessible from HMI/OPC UA/Web API` y `Writable from HMI/OPC UA/Web API`.
 
 ---
@@ -72,3 +73,7 @@ Para que la Web API funcione correctamente con la aplicación web:
 3. **Modo `simple` vs `raw`:**
    - En modo `"simple"`, los valores se leen y escriben en tipos primitivos estándar de JSON (booleanos como `true`/`false`, enteros/flotantes como números directos, strings como cadenas).
    - Siempre preferir el modo `"simple"` para evitar decodificaciones binarias complejas.
+4. **Tipo `DTL` en la Web API:**
+   - Un `DTL` leído con `PlcProgram.Read` (modo `simple`) viaja como objeto JSON: `{ "YEAR": 2025, "MONTH": 5, "DAY": 17, "WEEKDAY": 7, "HOUR": 14, "MINUTE": 30, "SECOND": 45, "NANOSECOND": 0 }` (mes 1-12; `WEEKDAY`: 1 = domingo; `NANOSECOND` en nanosegundos).
+   - En el simulador (`Simulator/server.js`) la función `nowDtl()` genera ese mismo objeto con la hora local, y `setAlarmBit()` estampa `AlarmTime[i]` en el flanco de subida de cada alarma (TRUE sobre TRUE no regenera la estampa; re-activación sí).
+   - La web convierte el DTL con `parseDtl()` y lo formatea como `dd/mm/aa - HH:MM:SS` con `formatDtl()`. Si el DTL no puede leerse, usa la hora local de detección como respaldo (cooldown de reintento: 15 s).

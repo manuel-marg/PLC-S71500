@@ -36,13 +36,15 @@
         th, td { padding: 0.4rem 0.5rem; text-align: left; vertical-align: middle; }
         .center { text-align: center; width: 70px; }
         .idx-col { width: 50px; font-family: monospace; }
+        .time-cell { font-family: monospace; white-space: nowrap; font-size: 0.85rem; }
         input[type="text"].alarm-text { width: 100%; margin: 0; }
         input[type="checkbox"].alarm-chk { transform: scale(1.25); cursor: pointer; }
     </style>
 </head>
 <body>
     <h1>Simulador PLC – Gestor de Alarmas</h1>
-    <p>Los cambios en las casillas y textos se guardan automáticamente en el simulador en tiempo real.</p>
+    <p>Los cambios en las casillas y textos se guardan automáticamente en el simulador en tiempo real.
+       Al activar una alarma el simulador estampa la hora en <code>AlarmTime</code> (DTL), igual que haría el PLC.</p>
 
     <details open>
         <summary><strong>Configuración del Data Block (Mini TIA Portal)</strong></summary>
@@ -58,6 +60,10 @@
             <div>
                 <label for="cfgVarText">Arreglo de Strings (Texto)</label>
                 <input type="text" id="cfgVarText" value="AlarmString" />
+            </div>
+            <div>
+                <label for="cfgVarTime">Arreglo de Fechas (DTL)</label>
+                <input type="text" id="cfgVarTime" value="AlarmTime" />
             </div>
             <div style="display:flex; align-items:flex-end;">
                 <button id="saveConfig" type="button" style="width:100%; margin:0;">Aplicar nombres</button>
@@ -77,6 +83,7 @@
                 <th class="idx-col">#</th>
                 <th class="center">Activo</th>
                 <th>Descripción de la Alarma</th>
+                <th>Hora de activación (AlarmTime)</th>
             </tr>
         </thead>
         <tbody></tbody>
@@ -86,8 +93,22 @@
         let DB_NAME = 'DataFromWeb';
         let VAR_ACTIVE = 'AlarmBits';
         let VAR_TEXT = 'AlarmString';
+        let VAR_TIME = 'AlarmTime';
         let token = null;
         const total = 64;
+
+        // Formatea un DTL (objeto {YEAR, MONTH, DAY, HOUR, ...}) como dd/mm/aa - HH:MM:SS
+        function formatDtl(dtl) {
+            if (!dtl || typeof dtl !== 'object') return '—';
+            const p = n => String(n).padStart(2, '0');
+            const get = key => {
+                const k = Object.keys(dtl).find(kk => kk.toLowerCase() === key);
+                return k ? Number(dtl[k]) : NaN;
+            };
+            const y = get('year'), mo = get('month'), d = get('day');
+            if (!isFinite(y) || !isFinite(mo) || !isFinite(d) || y <= 0) return '—';
+            return `${p(d)}/${p(mo)}/${String(y).slice(2)} - ${p(get('hour') || 0)}:${p(get('minute') || 0)}:${p(get('second') || 0)}`;
+        }
 
         function setStatus(msg, isError = false) {
             const el = document.getElementById('statusMsg');
@@ -115,9 +136,11 @@
             DB_NAME = cfg.dbName;
             VAR_ACTIVE = cfg.varActive;
             VAR_TEXT = cfg.varText;
+            VAR_TIME = cfg.varTime || 'AlarmTime';
             document.getElementById('cfgDbName').value = DB_NAME;
             document.getElementById('cfgVarActive').value = VAR_ACTIVE;
             document.getElementById('cfgVarText').value = VAR_TEXT;
+            document.getElementById('cfgVarTime').value = VAR_TIME;
         }
 
         async function login() {
@@ -128,15 +151,17 @@
         async function loadState() {
             const bits = await rpc('PlcProgram.Read', { var: `"${DB_NAME}".${VAR_ACTIVE}` });
             const texts = await rpc('PlcProgram.Read', { var: `"${DB_NAME}".${VAR_TEXT}` });
+            const times = await rpc('PlcProgram.Read', { var: `"${DB_NAME}".${VAR_TIME}` }).catch(() => null);
             const tbody = document.querySelector('#alarmsTable tbody');
             tbody.innerHTML = '';
 
             for (let i = 0; i < total; i++) {
+                const slot = i + 1; // índice base 1, igual que el arreglo Array[1..64] del PLC
                 const tr = document.createElement('tr');
 
                 const tdIdx = document.createElement('td');
                 tdIdx.className = 'idx-col';
-                tdIdx.textContent = i;
+                tdIdx.textContent = slot;
 
                 const tdChk = document.createElement('td');
                 tdChk.className = 'center';
@@ -146,12 +171,13 @@
                 chk.checked = !!bits[i];
                 chk.addEventListener('change', async () => {
                     try {
-                        setStatus(`Guardando bit ${i}...`);
+                        setStatus(`Guardando bit ${slot}...`);
                         await rpc('PlcProgram.Write', {
-                            var: `"${DB_NAME}".${VAR_ACTIVE}[${i}]`,
+                            var: `"${DB_NAME}".${VAR_ACTIVE}[${slot}]`,
                             value: chk.checked
                         });
-                        setStatus(`Alarma ${i} ${chk.checked ? 'activada' : 'desactivada'}`);
+                        setStatus(`Alarma ${slot} ${chk.checked ? 'activada' : 'desactivada'}`);
+                        await refreshTimeCell(i);
                     } catch (e) {
                         setStatus('Error al guardar bit: ' + e.message, true);
                     }
@@ -163,39 +189,57 @@
                 txt.type = 'text';
                 txt.className = 'alarm-text';
                 txt.value = texts[i] || '';
-                txt.placeholder = `Descripción alarma ${i}...`;
+                txt.placeholder = `Descripción alarma ${slot}...`;
                 txt.addEventListener('blur', async () => {
                     try {
-                        setStatus(`Guardando texto ${i}...`);
+                        setStatus(`Guardando texto ${slot}...`);
                         await rpc('PlcProgram.Write', {
-                            var: `"${DB_NAME}".${VAR_TEXT}[${i}]`,
+                            var: `"${DB_NAME}".${VAR_TEXT}[${slot}]`,
                             value: txt.value
                         });
-                        setStatus(`Texto ${i} guardado`);
+                        setStatus(`Texto ${slot} guardado`);
                     } catch (e) {
                         setStatus('Error al guardar texto: ' + e.message, true);
                     }
                 });
                 tdTxt.appendChild(txt);
 
+                const tdTime = document.createElement('td');
+                tdTime.className = 'time-cell';
+                const timeSpan = document.createElement('span');
+                timeSpan.id = `alarmTime${i}`;
+                timeSpan.textContent = formatDtl(times ? times[i] : null);
+                tdTime.appendChild(timeSpan);
+
                 tr.appendChild(tdIdx);
                 tr.appendChild(tdChk);
                 tr.appendChild(tdTxt);
+                tr.appendChild(tdTime);
                 tbody.appendChild(tr);
             }
         }
 
+        // Relee el DTL de una alarma y actualiza solo su celda de hora (sin re-render completo)
+        async function refreshTimeCell(i) {
+            try {
+                const dtl = await rpc('PlcProgram.Read', { var: `"${DB_NAME}".${VAR_TIME}[${i + 1}]` });
+                const span = document.getElementById(`alarmTime${i}`);
+                if (span) span.textContent = formatDtl(dtl);
+            } catch (e) { /* la celda conserva su valor anterior */ }
+        }
+
         async function loadDefaults() {
+            // Slots base 1 (Array[1..64]): alarmas de ejemplo en 1, 3, 6 y 13
             const defaults = [
-                { idx: 0, active: true, text: 'Temperatura alta en Bomba 1' },
-                { idx: 2, active: false, text: 'Falla de comunicación Variador 2' },
-                { idx: 5, active: true, text: 'Presión baja en Válvula 3' },
-                { idx: 12, active: true, text: 'Nivel bajo en Tanque 2' }
+                { slot: 1, active: true, text: 'Temperatura alta en Bomba 1' },
+                { slot: 3, active: false, text: 'Falla de comunicación Variador 2' },
+                { slot: 6, active: true, text: 'Presión baja en Válvula 3' },
+                { slot: 13, active: true, text: 'Nivel bajo en Tanque 2' }
             ];
             setStatus('Cargando valores por defecto...');
             for (const d of defaults) {
-                await rpc('PlcProgram.Write', { var: `"${DB_NAME}".${VAR_ACTIVE}[${d.idx}]`, value: d.active });
-                await rpc('PlcProgram.Write', { var: `"${DB_NAME}".${VAR_TEXT}[${d.idx}]`, value: d.text });
+                await rpc('PlcProgram.Write', { var: `"${DB_NAME}".${VAR_ACTIVE}[${d.slot}]`, value: d.active });
+                await rpc('PlcProgram.Write', { var: `"${DB_NAME}".${VAR_TEXT}[${d.slot}]`, value: d.text });
             }
             await loadState();
             setStatus('Valores por defecto cargados');
@@ -203,7 +247,7 @@
 
         async function clearAll() {
             setStatus('Apagando todas las alarmas...');
-            for (let i = 0; i < total; i++) {
+            for (let i = 1; i <= total; i++) {
                 await rpc('PlcProgram.Write', { var: `"${DB_NAME}".${VAR_ACTIVE}[${i}]`, value: false });
             }
             await loadState();
@@ -215,15 +259,17 @@
                 const newDb = document.getElementById('cfgDbName').value.trim();
                 const newActive = document.getElementById('cfgVarActive').value.trim();
                 const newText = document.getElementById('cfgVarText').value.trim();
+                const newTime = document.getElementById('cfgVarTime').value.trim();
                 const resp = await fetch('/api/config', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ dbName: newDb, varActive: newActive, varText: newText })
+                    body: JSON.stringify({ dbName: newDb, varActive: newActive, varText: newText, varTime: newTime })
                 });
                 const cfg = await resp.json();
                 DB_NAME = cfg.dbName;
                 VAR_ACTIVE = cfg.varActive;
                 VAR_TEXT = cfg.varText;
+                VAR_TIME = cfg.varTime || VAR_TIME;
                 await loadState();
                 setStatus('Configuración actualizada');
             } catch (e) {

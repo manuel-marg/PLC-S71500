@@ -13,6 +13,9 @@
  * 7. Botón pulsador de reset de fallas (pulso momentáneo TRUE -> FALSE en Btn_Rst_Falla_Web).
  * 8. Relectura automática de textos: si una alarma activa no tiene descripción cargada
  *    (p.ej. el texto se escribió en el PLC después del login), se releen los textos.
+ * 9. Lectura de AlarmTime (Array[1..64] de DTL): el PLC estampa la fecha y hora real de
+ *    activación de cada alarma y la web la muestra en la columna "Fecha y hora".
+ *    Si el DTL aún no pudo leerse, se usa como respaldo la hora local de detección.
  */
 
 // ========================================================================
@@ -35,10 +38,13 @@ const CPU_ENDPOINT = (window.location.protocol.startsWith("http"))
 const DB_NAME = '"DataFromWeb"';
 
 // Nombres de las variables dentro del Data Block en TIA Portal:
-// - VAR_ACTIVE_ALARMS: Array[0..63] of Bool (estado activo de cada bit de alarma)
-// - VAR_TEXT_ALARMS:   Array[0..63] of String[40] (descripción textual de cada alarma)
+// - VAR_ACTIVE_ALARMS: Array[1..64] of Bool        (estado activo de cada bit de alarma)
+// - VAR_TEXT_ALARMS:   Array[1..64] of String[40]  (descripción textual de cada alarma)
+// - VAR_TIME_ALARMS:   Array[1..64] of DTL         (fecha y hora REAL de activación de cada alarma,
+//                                                   estampada por la lógica del PLC en el flanco de subida)
 const VAR_ACTIVE_ALARMS = "AlarmBits";
 const VAR_TEXT_ALARMS   = "AlarmString";
+const VAR_TIME_ALARMS   = "AlarmTime";
 
 // Bit de pulsador para el reset de fallas en el PLC (el operador lo dispara desde la web).
 // La web lo escribe como pulso momentáneo: TRUE durante RESET_PULSE_MS y luego FALSE.
@@ -50,6 +56,11 @@ const RESET_PULSE_MS    = 500;
 // los textos del PLC. El cooldown evita convertir esto en una lectura cíclica constante
 // cuando un slot legítimamente no tiene texto en el DB.
 const TEXTS_RELOAD_COOLDOWN_MS = 15000;
+
+// Auto-relectura de AlarmTime (DTL): si la lectura de fechas falla (p.ej. la variable aún
+// no existe en el DB del PLC), se reintenta con este cooldown mientras haya alarmas
+// activas sin fecha del PLC, usando la hora local como respaldo entre intentos.
+const TIME_RELOAD_COOLDOWN_MS = 15000;
 
 // Total de alarmas gestionadas por el sistema y su índice inicial en TIA Portal (1 para Array[1..64], 0 para Array[0..63])
 const TOTAL_ALARMS = 64;
@@ -74,7 +85,13 @@ let lastTextsReloadMs = 0;  // Marca de tiempo del último intento de relectura 
 // Caché en memoria de los 64 textos de alarma (descargados del PLC)
 let alarmTexts = new Array(TOTAL_ALARMS).fill("");
 
+// Caché de la fecha/hora REAL de activación (DTL del PLC convertido a Date).
+// Se lee del arreglo AlarmTime cuando una alarma aparece como activa sin fecha en caché.
+let alarmPlcTimes = new Array(TOTAL_ALARMS).fill(null);
+let lastTimesReadErrorMs = 0; // Marca de tiempo del último error de lectura de AlarmTime (cooldown)
+
 // Registro de timestamps y orden secuencial cuando una alarma pasa a estar activa
+// (respaldo local si el DTL del PLC aún no pudo leerse)
 let alarmActiveTimestamps = new Array(TOTAL_ALARMS).fill(null);
 let alarmActivationOrder = new Array(TOTAL_ALARMS).fill(0);
 let alarmSequence = 0;
@@ -234,24 +251,38 @@ function logout() {
 }
 
 
+// Re-autenticación silenciosa tras un 401 en lecturas batch
+// (mismo flujo que el auto-login de arranque; loginWithCredentials se autoprotege
+// contra invocaciones simultáneas mediante la bandera isAuthenticating).
+function performAutoLogin() {
+    loginWithCredentials(DEFAULT_USER, DEFAULT_PASSWORD, true);
+}
+
+
 // ========================================================================
-// 6. LECTURA DE TEXTOS DE ALARMAS (Array[0..63] of String)
+// 6. LECTURA DE ARREGLOS DEL PLC (lectura por lote JSON-RPC 2.0 Batch)
 // ========================================================================
-// Lectura por lote (JSON-RPC 2.0 Batch) para arreglos en S7 Web API
-function readArrayBatch(varName, onSuccess, onError) {
-    const batchPayload = [];
-    for (let i = 0; i < TOTAL_ALARMS; i++) {
-        const plcIdx = i + ARRAY_START_INDEX;
-        batchPayload.push({
-            jsonrpc: "2.0",
-            method: "PlcProgram.Read",
-            params: {
-                var: `${DB_NAME}.${varName}[${plcIdx}]`,
-                mode: "simple"
-            },
-            id: i + 1
-        });
-    }
+// Lee un arreglo del PLC elemento por elemento en un único request batch.
+// - Sin `indices`: lee los TOTAL_ALARMS elementos completos.
+// - Con `indices` (array de índices internos base 0): lee solo esos elementos,
+//   reduciendo la carga sobre la CPU (p.ej. solo las alarmas recién activadas).
+// onSuccess recibe (values, internalIndices): values[i] corresponde a internalIndices[i]
+// (internalIndices es null cuando se leyó el arreglo completo).
+function readArrayBatch(varName, onSuccess, onError, indices = null) {
+    const internalIndices = (Array.isArray(indices) && indices.length > 0)
+        ? indices
+        : Array.from({ length: TOTAL_ALARMS }, (_, i) => i);
+    const plcIndices = internalIndices.map(i => i + ARRAY_START_INDEX);
+
+    const batchPayload = plcIndices.map((plcIdx, pos) => ({
+        jsonrpc: "2.0",
+        method: "PlcProgram.Read",
+        params: {
+            var: `${DB_NAME}.${varName}[${plcIdx}]`,
+            mode: "simple"
+        },
+        id: pos + 1
+    }));
 
     $.ajax({
         url: CPU_ENDPOINT,
@@ -265,9 +296,9 @@ function readArrayBatch(varName, onSuccess, onError) {
                 if (onError) onError({ message: "La respuesta batch no es un arreglo válido." });
                 return;
             }
-            const values = new Array(TOTAL_ALARMS).fill(null);
+            const values = new Array(plcIndices.length).fill(null);
             for (const item of responses) {
-                if (item && typeof item.id === "number" && item.id >= 1 && item.id <= TOTAL_ALARMS) {
+                if (item && typeof item.id === "number" && item.id >= 1 && item.id <= plcIndices.length) {
                     if (item.error) {
                         if (onError) onError(item.error);
                         return;
@@ -275,7 +306,7 @@ function readArrayBatch(varName, onSuccess, onError) {
                     values[item.id - 1] = item.result;
                 }
             }
-            if (onSuccess) onSuccess(values);
+            if (onSuccess) onSuccess(values, Array.isArray(indices) && indices.length > 0 ? indices : null);
         },
         error: function(xhr, status, err) {
             if (xhr.status === 401) {
@@ -309,6 +340,73 @@ function loadAlarmTexts(forceReloadUI = false, callbackDone = null) {
 
 
 // ========================================================================
+// 6.b FECHA Y HORA REAL DE ACTIVACIÓN (AlarmTime: Array[1..64] of DTL)
+// ========================================================================
+// La S7 Web API devuelve un DTL como objeto JSON:
+//   { "YEAR": 2025, "MONTH": 5, "DAY": 17, "WEEKDAY": 7,
+//     "HOUR": 14, "MINUTE": 30, "SECOND": 45, "NANOSECOND": 0 }
+// parseDtl lo convierte a Date de forma defensiva (acepta claves en cualquier
+// caso y, como respaldo, cadenas tipo ISO "YYYY-MM-DDTHH:MM:SS").
+function parseDtl(value) {
+    if (!value) return null;
+
+    if (typeof value === "object") {
+        const num = (key) => {
+            const k = Object.keys(value).find(kk => kk.toLowerCase() === key);
+            return k ? Number(value[k]) : NaN;
+        };
+        const y = num("year"), mo = num("month"), d = num("day");
+        if (!isFinite(y) || !isFinite(mo) || !isFinite(d) || y <= 0 || mo < 1 || d < 1) return null;
+        return new Date(y, mo - 1, d, num("hour") || 0, num("minute") || 0, num("second") || 0);
+    }
+
+    if (typeof value === "string") {
+        const m = value.match(/(\d{4})-(\d{2})-(\d{2})[T\- ](\d{2}):(\d{2}):(\d{2})/);
+        if (m) return new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]);
+        const parsed = new Date(value);
+        return isNaN(parsed.getTime()) ? null : parsed;
+    }
+
+    return null;
+}
+
+// Formato compacto para la columna "Fecha y hora": dd/mm/aa - HH:MM:SS (24 h)
+function formatDtl(date) {
+    if (!date) return "";
+    const p = (n) => String(n).padStart(2, "0");
+    return `${p(date.getDate())}/${p(date.getMonth() + 1)}/${String(date.getFullYear()).slice(2)}` +
+           ` - ${p(date.getHours())}:${p(date.getMinutes())}:${p(date.getSeconds())}`;
+}
+
+// Lee del PLC el DTL de activación de las alarmas indicadas (índices internos base 0,
+// o el arreglo completo si no se especifican). Actualiza la caché alarmPlcTimes.
+function loadAlarmTimes(indices, callbackDone = null) {
+    const targetIndices = (Array.isArray(indices) && indices.length > 0) ? indices : null;
+    logDebug(targetIndices
+        ? `Leyendo AlarmTime (DTL) de ${targetIndices.length} alarma(s) recién activa(s)...`
+        : "Leyendo el arreglo AlarmTime (DTL) completo del PLC...");
+
+    readArrayBatch(
+        VAR_TIME_ALARMS,
+        function(values, internalIndices) {
+            const targets = internalIndices || values.map((_, i) => i);
+            for (let pos = 0; pos < targets.length; pos++) {
+                alarmPlcTimes[targets[pos]] = parseDtl(values[pos]);
+            }
+            logDebug(`Se leyeron ${targets.length} fechas de activación (AlarmTime) correctamente.`);
+            if (callbackDone) callbackDone(true);
+        },
+        function(error) {
+            lastTimesReadErrorMs = Date.now();
+            logDebug(`No se pudo leer AlarmTime: ${error.message}. Se usará la hora local de detección como respaldo.`);
+            if (callbackDone) callbackDone(false);
+        },
+        targetIndices
+    );
+}
+
+
+// ========================================================================
 // 7. LECTURA DE ESTADOS DE ALARMAS (Array[1..64] of Bool)
 // ========================================================================
 function readAlarmsStatus() {
@@ -322,21 +420,44 @@ function readAlarmsStatus() {
             let timeStr = `${dateStr} - ${now.toLocaleTimeString()}`;
             document.getElementById("lblLastUpdate").textContent = now.toLocaleTimeString();
 
-            // Auto-reparación: si hay alarmas activas cuya descripción no llegó a cargarse
-            // (p.ej. el texto se escribió en el PLC después del login de esta página),
+            // Limpia la caché de fechas del PLC de las alarmas que pasaron a inactivas
+            for (let i = 0; i < TOTAL_ALARMS; i++) {
+                if (!activeBits[i]) alarmPlcTimes[i] = null;
+            }
+
+            // Auto-reparación de textos: si hay alarmas activas cuya descripción no llegó a
+            // cargarse (p.ej. el texto se escribió en el PLC después del login de esta página),
             // releer los textos una vez y renderizar con datos frescos. El cooldown limita
             // los reintentos cuando un slot permanece sin texto en el DB.
             const activosSinTexto = activeBits.some((bit, i) => bit && !(alarmTexts[i] || "").trim());
-            const cooldownVencido = (Date.now() - lastTextsReloadMs) >= TEXTS_RELOAD_COOLDOWN_MS;
+            const cooldownTextosVencido = (Date.now() - lastTextsReloadMs) >= TEXTS_RELOAD_COOLDOWN_MS;
 
-            if (activosSinTexto && cooldownVencido) {
+            // Fecha real de activación: leer AlarmTime (DTL) solo de las alarmas activas que
+            // aún no tienen fecha en caché (recién activadas o primera lectura tras conectar).
+            const activosSinFecha = [];
+            for (let i = 0; i < TOTAL_ALARMS; i++) {
+                if (activeBits[i] && !alarmPlcTimes[i]) activosSinFecha.push(i);
+            }
+            const cooldownTiempoVencido = (Date.now() - lastTimesReadErrorMs) >= TIME_RELOAD_COOLDOWN_MS;
+
+            const renderNow = function() {
+                renderActiveAlarms(activeBits, timeStr);
+            };
+
+            if (activosSinTexto && cooldownTextosVencido) {
                 lastTextsReloadMs = Date.now();
                 logDebug("Hay alarmas activas sin descripción cargada. Releyendo textos del PLC...");
                 loadAlarmTexts(false, function() {
-                    renderActiveAlarms(activeBits, timeStr);
+                    if (activosSinFecha.length > 0 && cooldownTiempoVencido) {
+                        loadAlarmTimes(activosSinFecha, renderNow);
+                    } else {
+                        renderNow();
+                    }
                 });
+            } else if (activosSinFecha.length > 0 && cooldownTiempoVencido) {
+                loadAlarmTimes(activosSinFecha, renderNow);
             } else {
-                renderActiveAlarms(activeBits, timeStr);
+                renderNow();
             }
         },
         function(error) {
@@ -364,10 +485,14 @@ function renderActiveAlarms(activeBits, timeStr) {
                 const displayIdx = i + ARRAY_START_INDEX;
                 let desc = alarmTexts[i] || `[Alarma sin descripción en Slot ${displayIdx}]`;
 
+                // Fecha y hora REAL de activación estampada por el PLC (AlarmTime DTL).
+                // Si el DTL aún no pudo leerse, se muestra la hora local de detección como respaldo.
+                const plcTime = alarmPlcTimes[i];
                 activeList.push({
                     displayIdx,
                     desc,
-                    time: alarmActiveTimestamps[i],
+                    time: plcTime ? formatDtl(plcTime) : alarmActiveTimestamps[i],
+                    plcMs: plcTime ? plcTime.getTime() : null,
                     order: alarmActivationOrder[i]
                 });
             } else {
@@ -377,8 +502,14 @@ function renderActiveAlarms(activeBits, timeStr) {
         }
     }
 
-    // Ordenar de la más reciente a la más antigua (la última activada arriba)
-    activeList.sort((a, b) => b.order - a.order);
+    // Ordenar de la más reciente a la más antigua: primero por la hora real del PLC
+    // (AlarmTime); las que aún no tienen hora del PLC, por su orden de detección local.
+    activeList.sort((a, b) => {
+        if (a.plcMs !== null && b.plcMs !== null) return b.plcMs - a.plcMs;
+        if (a.plcMs !== null) return -1;
+        if (b.plcMs !== null) return 1;
+        return b.order - a.order;
+    });
 
     for (const item of activeList) {
         let row = document.createElement("tr");

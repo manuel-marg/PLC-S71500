@@ -19,21 +19,61 @@ const TOTAL_ALARMS = 64;
 let dbName = 'DataFromWeb';
 let varActive = 'AlarmBits';
 let varText = 'AlarmString';
+let varTime = 'AlarmTime';
 let varResetFalla = 'Btn_Rst_Falla_Web';
 
 let activeBits = new Array(TOTAL_ALARMS).fill(false); // Boolean state of each alarm
 let alarmTexts = new Array(TOTAL_ALARMS).fill('');    // Text description of each alarm
+let alarmTimes = new Array(TOTAL_ALARMS).fill(null);  // Fecha/hora de activación de cada alarma (objeto DTL)
 let resetFallaBit = false;                            // Bit del pulsador de reset de fallas (escrito por la web)
 const activeTokens = new Set(); // support multiple concurrent sessions (e.g. manager + alarms page)
 
+// ---------- Helpers de DTL y de estado de alarmas ----------
+// Genera un DTL con la hora local actual, con la misma estructura que devuelve la
+// S7 Web API al leer una variable de tipo DTL con PlcProgram.Read.
+function nowDtl() {
+    const d = new Date();
+    return {
+        YEAR: d.getFullYear(),
+        MONTH: d.getMonth() + 1,
+        DAY: d.getDate(),
+        WEEKDAY: d.getDay() + 1,      // DTL: 1 = domingo ... 7 = sábado
+        HOUR: d.getHours(),
+        MINUTE: d.getMinutes(),
+        SECOND: d.getSeconds(),
+        NANOSECOND: d.getMilliseconds() * 1e6
+    };
+}
+
+// Escritura centralizada de un bit de alarma (índice interno base 0).
+// Simula la lógica del PLC real: en el flanco de subida de la alarma se estampa
+// la fecha/hora actual en AlarmTime[i] (DTL). Al desactivarse, el DTL se conserva
+// hasta la próxima activación.
+function setAlarmBit(idx, value) {
+    const prev = activeBits[idx];
+    activeBits[idx] = Boolean(value);
+    if (activeBits[idx] && !prev) {
+        alarmTimes[idx] = nowDtl();
+        console.log(`[SIM] Alarma ${idx + 1} activada -> AlarmTime[${idx + 1}] estampado`);
+    }
+}
+
+// Convierte un índice de elemento JSON-RPC (base 1, como direcciona la CPU real,
+// p.ej. "DataFromWeb".AlarmBits[5] para Array[1..64]) a índice interno base 0.
+function toInternalIndex(plcIndex) {
+    if (!Number.isInteger(plcIndex) || plcIndex < 1 || plcIndex > TOTAL_ALARMS) {
+        throw new Error(`Índice fuera de rango para el arreglo (se espera [1..${TOTAL_ALARMS}], recibido ${plcIndex})`);
+    }
+    return plcIndex - 1;
+}
+
 // Pre-populate some example alarms on startup
-activeBits[0] = true;
+setAlarmBit(0, true);
 alarmTexts[0] = 'Temperatura alta en Bomba 1';
-activeBits[2] = false;
 alarmTexts[2] = 'Falla de comunicación Variador 2';
-activeBits[5] = true;
+setAlarmBit(5, true);
 alarmTexts[5] = 'Presión baja en Válvula 3';
-activeBits[12] = true;
+setAlarmBit(12, true);
 alarmTexts[12] = 'Nivel bajo en Tanque 2';
 
 // Helper to extract the variable name from the JSON‑RPC "var" field
@@ -83,19 +123,21 @@ function handleSingleRpc(req, body) {
                 if (!varInfo) throw new Error('Variable not recognized');
                 if (varInfo.name === varActive) {
                     if (varInfo.index !== null) {
-                        const idx = varInfo.index >= 1 ? varInfo.index - 1 : varInfo.index;
-                        if (idx < 0 || idx >= TOTAL_ALARMS) throw new Error('Index out of bounds');
-                        reply.result = activeBits[idx];
+                        reply.result = activeBits[toInternalIndex(varInfo.index)];
                     } else {
                         reply.result = activeBits;
                     }
                 } else if (varInfo.name === varText) {
                     if (varInfo.index !== null) {
-                        const idx = varInfo.index >= 1 ? varInfo.index - 1 : varInfo.index;
-                        if (idx < 0 || idx >= TOTAL_ALARMS) throw new Error('Index out of bounds');
-                        reply.result = alarmTexts[idx];
+                        reply.result = alarmTexts[toInternalIndex(varInfo.index)];
                     } else {
                         reply.result = alarmTexts;
+                    }
+                } else if (varInfo.name === varTime) {
+                    if (varInfo.index !== null) {
+                        reply.result = alarmTimes[toInternalIndex(varInfo.index)];
+                    } else {
+                        reply.result = alarmTimes;
                     }
                 } else if (varInfo.name === varResetFalla) {
                     if (varInfo.index !== null) throw new Error('Btn_Rst_Falla_Web es un Bool escalar (sin índice)');
@@ -110,10 +152,10 @@ function handleSingleRpc(req, body) {
                 const varInfo = parseVar(params.var);
                 if (!varInfo) throw new Error('Variable not recognized');
                 if (varInfo.name === varText && varInfo.index !== null) {
-                    alarmTexts[varInfo.index] = String(params.value);
+                    alarmTexts[toInternalIndex(varInfo.index)] = String(params.value);
                     reply.result = { success: true };
                 } else if (varInfo.name === varActive && varInfo.index !== null) {
-                    activeBits[varInfo.index] = Boolean(params.value);
+                    setAlarmBit(toInternalIndex(varInfo.index), params.value);
                     reply.result = { success: true };
                 } else if (varInfo.name === varResetFalla && varInfo.index === null) {
                     const newValue = Boolean(params.value);
@@ -150,13 +192,14 @@ app.post('/api/jsonrpc', (req, res) => {
 
 // ---------- Helper HTTP endpoints (optional) ----------
 // Quick way to toggle a bit from a browser while testing
+// (index interno base 0: 0..63; la estampa de AlarmTime ocurre en el flanco de subida)
 app.get('/debug/setActive', (req, res) => {
     const idx = Number(req.query.index);
     const val = req.query.value === 'true';
     if (isNaN(idx) || idx < 0 || idx >= TOTAL_ALARMS) {
         return res.status(400).send('Invalid index');
     }
-    activeBits[idx] = val;
+    setAlarmBit(idx, val);
     res.send(`Active bit ${idx} set to ${val}`);
 });
 
@@ -170,15 +213,16 @@ app.get('/debug/setText', (req, res) => {
     res.send(`Text for alarm ${idx} updated`);
 });
 
-// Re-armar las alarmas de ejemplo tras un reset (para pruebas repetidas del pulsador)
+// Re-armar las alarmas de ejemplo tras un reset (para pruebas repetidas del pulsador).
+// setAlarmBit estampa nueva hora de activación solo si el bit estaba apagado (flanco de subida).
 app.get('/debug/armAlarms', (req, res) => {
-    activeBits[0] = true;
+    setAlarmBit(0, true);
     alarmTexts[0] = 'Temperatura alta en Bomba 1';
-    activeBits[5] = true;
+    setAlarmBit(5, true);
     alarmTexts[5] = 'Presión baja en Válvula 3';
-    activeBits[12] = true;
+    setAlarmBit(12, true);
     alarmTexts[12] = 'Nivel bajo en Tanque 2';
-    res.send('Alarmas de ejemplo re-armadas (bits 1, 6 y 13)');
+    res.send('Alarmas de ejemplo re-armadas (posiciones internas 0, 5 y 12 -> slots 1, 6 y 13 de la web)');
 });
 
 // ---------- Simulator configuration endpoints ----------
@@ -187,15 +231,16 @@ app.get('/', (req, res) => {
 });
 
 app.get('/api/config', (req, res) => {
-    res.json({ dbName, varActive, varText, varResetFalla });
+    res.json({ dbName, varActive, varText, varTime, varResetFalla });
 });
 
 app.post('/api/config', (req, res) => {
-    const { dbName: newDb, varActive: newActive, varText: newText } = req.body || {};
+    const { dbName: newDb, varActive: newActive, varText: newText, varTime: newTime } = req.body || {};
     if (newDb && typeof newDb === 'string') dbName = newDb.trim();
     if (newActive && typeof newActive === 'string') varActive = newActive.trim();
     if (newText && typeof newText === 'string') varText = newText.trim();
-    res.json({ success: true, dbName, varActive, varText });
+    if (newTime && typeof newTime === 'string') varTime = newTime.trim();
+    res.json({ success: true, dbName, varActive, varText, varTime });
 });
 
 app.listen(PORT, () => {
