@@ -54,8 +54,8 @@
         .dot-offline { background-color: #ff4444; }
         .dot-connecting { background-color: #ffbb00; animation: blink 1s infinite; }
         @keyframes blink { 50% { opacity: 0.3; } }
-        #btnResetFallas:disabled { opacity: 0.55; cursor: not-allowed; }
-        #btnResetFallas:active { transform: scale(0.94); }
+        #btnResetFallas:disabled, #btnForzarEmpuje:disabled { opacity: 0.55; cursor: not-allowed; }
+        #btnResetFallas:active, #btnForzarEmpuje:active { transform: scale(0.94); }
         .service-scroll {
             max-height: 450px;
             overflow-y: auto;
@@ -143,6 +143,16 @@
             </table>
         </div>
 
+        <!-- Botón flotante pulsador para FORZAR el empuje del vagón (visible solo con
+             sesión activa, porque vive dentro de panelMain). Acción crítica: el PLC
+             adelanta el empuje al recibir el flanco. Apilado sobre el botón de reset. -->
+        <button id="btnForzarEmpuje" type="button" onclick="pulseForzarEmpuje()" title="Forzar empuje (pulso al PLC)" style="position: fixed; bottom: 124px; right: 16px; z-index: 1000; width: 44px; height: 44px; padding: 0; border-radius: 50%; display: flex; align-items: center; justify-content: center; background-color: #2f6fdb; border: 2px solid #1e4fa8; color: #ffffff; box-shadow: 0 2px 8px rgba(0,0,0,0.4);">
+            <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polygon points="13 19 22 12 13 5"></polygon>
+                <polygon points="2 19 11 12 2 5"></polygon>
+            </svg>
+        </button>
+
         <!-- Botón flotante pulsador de reset de fallas (visible solo con sesión activa,
              porque vive dentro de panelMain). Envía un pulso momentáneo al PLC. -->
         <button id="btnResetFallas" type="button" onclick="pulseResetFalla()" title="Reset de fallas (pulso al PLC)" style="position: fixed; bottom: 70px; right: 16px; z-index: 1000; width: 44px; height: 44px; padding: 0; border-radius: 50%; display: flex; align-items: center; justify-content: center; background-color: #d9822b; border: 2px solid #b5661a; color: #ffffff; box-shadow: 0 2px 8px rgba(0,0,0,0.4);">
@@ -153,13 +163,15 @@
         </button>
     </section>
 
-    <!-- Indicador flotante de última lectura (esquina inferior izquierda) -->
+    <!-- Indicador flotante del tiempo restante para el próximo empuje (esquina inferior izquierda) -->
     <div style="position: fixed; bottom: 16px; left: 16px; z-index: 1000; display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 6px; background: rgba(0, 0, 0, 0.55); color: #eee; font-size: 0.8em; backdrop-filter: blur(4px);">
         <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="12" cy="12" r="10"></circle>
-            <polyline points="12 6 12 12 16 14"></polyline>
+            <path d="M5 22h14"></path>
+            <path d="M5 2h14"></path>
+            <path d="M17 22v-4.172a2 2 0 0 0-.586-1.414L12 12l-4.414 4.414A2 2 0 0 0 7 17.828V22"></path>
+            <path d="M7 2v4.172a2 2 0 0 0 .586 1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2"></path>
         </svg>
-        <span>Última lectura: <strong id="lblLastUpdate">--:--:--</strong></span>
+        <span>Próximo empuje: <strong id="lblEmpuje">--:--:--</strong></span>
     </div>
 
     <!-- Botón flotante de configuración / sesión -->

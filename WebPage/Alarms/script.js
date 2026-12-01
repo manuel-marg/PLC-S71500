@@ -16,6 +16,10 @@
  * 9. Lectura de AlarmTime (Array[1..64] de DTL): el PLC estampa la fecha y hora real de
  *    activación de cada alarma y la web la muestra en la columna "Fecha y hora".
  *    Si el DTL aún no pudo leerse, se usa como respaldo la hora local de detección.
+ * 10. Tiempo restante para el próximo empuje del horno (3 enteros H/M/S del DB, solo
+ *     lectura) mostrado junto al indicador de última lectura.
+ * 11. Botón pulsador para FORZAR el empuje del vagón (pulso momentáneo en Btn_Empuje_Web,
+ *     consumido por flanco en el PLC; acción crítica con confirmación previa).
  */
 
 // ========================================================================
@@ -52,6 +56,23 @@ const VAR_TIME_ALARMS   = "AlarmTime";
 const VAR_RESET_FAULT   = "Btn_Rst_Falla_Web";
 const RESET_PULSE_MS    = 500;
 
+// --- EMPUJE DEL HORNO TÚNEL ---
+// Tiempo restante para el próximo empuje del vagón: 3 enteros en el DB que el PLC
+// decrementa cíclicamente. La web SOLO los lee (nunca los escribe).
+const VAR_EMPUJE_HORAS     = "Empuje_Rest_Horas";
+const VAR_EMPUJE_MINUTOS   = "Empuje_Rest_Minutos";
+const VAR_EMPUJE_SEGUNDOS  = "Empuje_Rest_Segundos";
+
+// Bit de pulsador para FORZAR el empuje desde la web (mismo patrón que el reset de
+// fallas: pulso momentáneo TRUE -> FALSE consumido por flanco en el PLC). Se usa cuando
+// el operador evalúa que el vagón ya tuvo suficiente tiempo de cocción y conviene
+// adelantar el empuje (p.ej. tras una falla eléctrica que hizo perder el conteo).
+const VAR_FORCE_PUSH = "Btn_Empuje_Web";
+
+// Cooldown para no saturar la consola de logs cuando las variables del empuje aún
+// no existen en el DB del PLC (la lectura se reintenta con cada ciclo de polling).
+const COUNTDOWN_ERROR_LOG_COOLDOWN_MS = 15000;
+
 // Auto-relectura de textos: si una alarma activa no tiene descripción cargada, se releen
 // los textos del PLC. El cooldown evita convertir esto en una lectura cíclica constante
 // cuando un slot legítimamente no tiene texto en el DB.
@@ -79,8 +100,11 @@ let requestCounter = 1;
 let pollingTimer = null;
 let isPollingActive = false;
 let isAuthenticating = false;
-let isResetPulsing = false; // Bloqueo anti doble-tap durante el pulso de reset de fallas
 let lastTextsReloadMs = 0;  // Marca de tiempo del último intento de relectura de textos (cooldown)
+let lastCountdownErrorLogMs = 0; // Cooldown del log de error de lectura del empuje
+
+// Pulsos de escritura en curso por variable (anti doble-tap: una entrada por bit pulsador)
+const activePulses = {};
 
 // Caché en memoria de los 64 textos de alarma (descargados del PLC)
 let alarmTexts = new Array(TOTAL_ALARMS).fill("");
@@ -201,6 +225,7 @@ function loginWithCredentials(user, pass, isAutomatic = false) {
             loadAlarmTexts(false, function() {
                 // 2. Iniciar lectura continua de estados (auto-refresco activo por defecto)
                 readAlarmsStatus();
+                readEmpujeCountdown();
                 const chkAutoRefresh = document.getElementById("chkAutoRefresh");
                 if (!chkAutoRefresh || chkAutoRefresh.checked) {
                     startPolling();
@@ -418,7 +443,6 @@ function readAlarmsStatus() {
             let now = new Date();
             let dateStr = now.toLocaleDateString(undefined, { day: "2-digit", month: "2-digit", year: "2-digit" });
             let timeStr = `${dateStr} - ${now.toLocaleTimeString()}`;
-            document.getElementById("lblLastUpdate").textContent = now.toLocaleTimeString();
 
             // Limpia la caché de fechas del PLC de las alarmas que pasaron a inactivas
             for (let i = 0; i < TOTAL_ALARMS; i++) {
@@ -552,6 +576,7 @@ function startPolling() {
     pollingTimer = setInterval(function() {
         if (sessionToken) {
             readAlarmsStatus();
+            readEmpujeCountdown();
         }
     }, POLLING_INTERVAL_MS);
 }
@@ -574,10 +599,13 @@ function toggleAutoRefresh(checked) {
 
 
 // ========================================================================
-// 9. BOTÓN PULSADOR DE RESET DE FALLAS (Btn_Rst_Falla_Web)
+// 9. PULSADORES DE ESCRITURA AL PLC (pulso momentáneo TRUE -> FALSE)
 // ========================================================================
 // Escritura de un Bool en el DB del PLC (PlcProgram.Write, modo simple).
-// Primera escritura de la aplicación; reutilizable para futuros controles.
+// Mecanismo compartido por todos los botones pulsadores (reset de fallas,
+// forzar empuje). Cada bit se escribe como pulso de RESET_PULSE_MS y el PLC
+// lo consume POR FLANCO (R_TRIG). Solo se ejecutan ante una acción explícita
+// del operador (nunca escrituras cíclicas) y siempre con confirmación previa.
 function writePlcBool(varName, value, onSuccess, onError) {
     sendJsonRpcRequest(
         "PlcProgram.Write",
@@ -595,8 +623,8 @@ function writePlcBool(varName, value, onSuccess, onError) {
     );
 }
 
-function setResetButtonState(disabled, title) {
-    const btn = document.getElementById("btnResetFallas");
+function setPulseButtonState(btnId, disabled, title) {
+    const btn = document.getElementById(btnId);
     if (btn) {
         btn.disabled = disabled;
         btn.title = title;
@@ -604,64 +632,184 @@ function setResetButtonState(disabled, title) {
 }
 
 // Secuencia del pulsador: Write TRUE -> espera RESET_PULSE_MS -> Write FALSE.
-// Solo se ejecuta ante una acción explícita del operador (sin escrituras cíclicas).
-function pulseResetFalla() {
-    if (isResetPulsing) return;
+function sendPlcPulse(varName, cfg) {
+    if (activePulses[varName]) return;
 
     if (!sessionToken) {
-        alert("No hay sesión activa con el PLC. Inicie sesión antes de resetear fallas.");
+        alert("No hay sesión activa con el PLC. Inicie sesión antes de enviar el pulso.");
         return;
     }
 
-    if (!confirm("¿Confirma el RESET de fallas en el PLC?\n\nSe enviará un pulso al bit Btn_Rst_Falla_Web (500 ms en TRUE).")) {
-        logDebug("Reset de fallas cancelado por el operador.");
+    if (!confirm(cfg.confirmMsg)) {
+        logDebug(cfg.cancelLog);
         return;
     }
 
-    isResetPulsing = true;
-    setResetButtonState(true, "Enviando pulso de reset...");
-    logDebug("[RESET] Pulso de reset de fallas: Btn_Rst_Falla_Web = TRUE...");
+    activePulses[varName] = true;
+    setPulseButtonState(cfg.btnId, true, cfg.activeTitle);
+    logDebug(cfg.startLog);
 
-    writePlcBool(VAR_RESET_FAULT, true, function() {
-        logDebug(`[RESET] Bit activado. Volviendo a FALSE en ${RESET_PULSE_MS} ms...`);
+    writePlcBool(varName, true, function() {
+        logDebug(cfg.activatedLog);
         setTimeout(function() {
-            releaseResetPulse(0);
+            releasePlcPulse(varName, cfg, 0);
         }, RESET_PULSE_MS);
     }, function(error) {
-        isResetPulsing = false;
-        setResetButtonState(false, "Reset de fallas (pulso al PLC)");
-        logDebug(`[RESET] ERROR al activar el bit: ${error.message || error}. No se envió ningún pulso.`);
-        alert("No se pudo enviar el pulso de reset al PLC.\n" + (error.message || "Error desconocido"));
+        activePulses[varName] = false;
+        setPulseButtonState(cfg.btnId, false, cfg.idleTitle);
+        logDebug(cfg.activateErrorLog + (error.message || error) + ". No se envió ningún pulso.");
+        alert(cfg.activateErrorAlert + "\n" + (error.message || "Error desconocido"));
     });
 }
 
 // Devuelve el bit a FALSE. Es la parte crítica: nunca dejarlo pegado en TRUE,
-// por eso se reintenta. El flanco en el PLC evita resets repetidos si falla todo.
-function releaseResetPulse(attempt) {
+// por eso se reintenta. El flanco en el PLC evita repeticiones si falla todo.
+function releasePlcPulse(varName, cfg, attempt) {
     const MAX_ATTEMPTS = 3;
 
-    writePlcBool(VAR_RESET_FAULT, false, function() {
-        isResetPulsing = false;
-        setResetButtonState(false, "Reset de fallas (pulso al PLC)");
-        logDebug("[RESET] Pulso completado (bit de vuelta a FALSE). El PLC procesa el reset por flanco.");
+    writePlcBool(varName, false, function() {
+        activePulses[varName] = false;
+        setPulseButtonState(cfg.btnId, false, cfg.idleTitle);
+        logDebug(cfg.releasedLog);
 
-        // Refresco inmediato de la tabla (el siguiente polling llegaría hasta 1 s después)
-        if (sessionToken) readAlarmsStatus();
+        // Refresco inmediato asociado al pulso (el siguiente polling llegaría hasta 1 s después)
+        if (cfg.onReleased) cfg.onReleased();
     }, function(error) {
         if (attempt + 1 < MAX_ATTEMPTS) {
-            logDebug(`[RESET] Fallo al desactivar el bit (intento ${attempt + 1} de ${MAX_ATTEMPTS}). Reintentando...`);
+            logDebug(`[PULSO] Fallo al desactivar el bit (intento ${attempt + 1} de ${MAX_ATTEMPTS}). Reintentando...`);
             setTimeout(function() {
-                releaseResetPulse(attempt + 1);
+                releasePlcPulse(varName, cfg, attempt + 1);
             }, 400);
         } else {
-            isResetPulsing = false;
-            setResetButtonState(false, "Reset de fallas (pulso al PLC)");
-            logDebug("[RESET] ¡ATENCIÓN! No se pudo devolver Btn_Rst_Falla_Web a FALSE tras varios intentos. El flanco en el PLC evita resets repetidos; verifique el estado del bit en el DB.");
-            alert("El pulso se envió pero no se pudo confirmar la desactivación del bit.\nVerifique el estado de Btn_Rst_Falla_Web en el PLC.");
+            activePulses[varName] = false;
+            setPulseButtonState(cfg.btnId, false, cfg.idleTitle);
+            logDebug(cfg.releaseFailLog);
+            alert(cfg.releaseFailAlert);
         }
     });
 }
 
+// --- Pulsador: RESET de fallas (Btn_Rst_Falla_Web) ---
+function pulseResetFalla() {
+    sendPlcPulse(VAR_RESET_FAULT, {
+        btnId: "btnResetFallas",
+        idleTitle: "Reset de fallas (pulso al PLC)",
+        activeTitle: "Enviando pulso de reset...",
+        confirmMsg: "¿Confirma el RESET de fallas en el PLC?\n\nSe enviará un pulso al bit Btn_Rst_Falla_Web (500 ms en TRUE).",
+        cancelLog: "Reset de fallas cancelado por el operador.",
+        startLog: "[RESET] Pulso de reset de fallas: Btn_Rst_Falla_Web = TRUE...",
+        activatedLog: `[RESET] Bit activado. Volviendo a FALSE en ${RESET_PULSE_MS} ms...`,
+        activateErrorLog: "[RESET] ERROR al activar el bit: ",
+        activateErrorAlert: "No se pudo enviar el pulso de reset al PLC.",
+        releasedLog: "[RESET] Pulso completado (bit de vuelta a FALSE). El PLC procesa el reset por flanco.",
+        releaseFailLog: "[RESET] ¡ATENCIÓN! No se pudo devolver Btn_Rst_Falla_Web a FALSE tras varios intentos. El flanco en el PLC evita resets repetidos; verifique el estado del bit en el DB.",
+        releaseFailAlert: "El pulso se envió pero no se pudo confirmar la desactivación del bit.\nVerifique el estado de Btn_Rst_Falla_Web en el PLC.",
+        onReleased: function() {
+            if (sessionToken) readAlarmsStatus();
+        }
+    });
+}
+
+// --- Pulsador: FORZAR EMPUJE del vagón (Btn_Empuje_Web) ---
+// El operador lo usa cuando evalúa que el vagón ya tuvo suficiente tiempo de
+// cocción y conviene adelantar el empuje (p.ej. tras perder el conteo por una
+// falla eléctrica). El PLC ejecuta el empuje al recibir el flanco de subida.
+function pulseForzarEmpuje() {
+    sendPlcPulse(VAR_FORCE_PUSH, {
+        btnId: "btnForzarEmpuje",
+        idleTitle: "Forzar empuje (pulso al PLC)",
+        activeTitle: "Enviando pulso de empuje...",
+        confirmMsg: "¿Confirma FORZAR EL EMPUJE del vagón en el PLC?\n\nSe enviará un pulso al bit Btn_Empuje_Web (500 ms en TRUE). El PLC ejecutará el empuje de inmediato.",
+        cancelLog: "Forzar empuje cancelado por el operador.",
+        startLog: "[EMPUJE] Pulso de forzar empuje: Btn_Empuje_Web = TRUE...",
+        activatedLog: `[EMPUJE] Bit activado. Volviendo a FALSE en ${RESET_PULSE_MS} ms...`,
+        activateErrorLog: "[EMPUJE] ERROR al activar el bit: ",
+        activateErrorAlert: "No se pudo enviar el pulso de empuje al PLC.",
+        releasedLog: "[EMPUJE] Pulso completado (bit de vuelta a FALSE). El PLC ejecuta el empuje por flanco.",
+        releaseFailLog: "[EMPUJE] ¡ATENCIÓN! No se pudo devolver Btn_Empuje_Web a FALSE tras varios intentos. El flanco en el PLC evita empujes repetidos; verifique el estado del bit en el DB.",
+        releaseFailAlert: "El pulso se envió pero no se pudo confirmar la desactivación del bit.\nVerifique el estado de Btn_Empuje_Web en el PLC.",
+        onReleased: function() {
+            if (sessionToken) readEmpujeCountdown();
+        }
+    });
+}
+
+
+// ========================================================================
+// 9.b TIEMPO RESTANTE PARA EL PRÓXIMO EMPUJE (3 enteros del DB: H/M/S)
+// ========================================================================
+// Lectura por lote (batch) de los 3 enteros que el PLC decrementa cíclicamente.
+// La web SOLO los lee: el ajuste del tiempo de empuje se hace desde la pantalla
+// del PLC, no desde aquí.
+function readEmpujeCountdown() {
+    if (!sessionToken) return;
+
+    const countdownVars = [VAR_EMPUJE_HORAS, VAR_EMPUJE_MINUTOS, VAR_EMPUJE_SEGUNDOS];
+    const batchPayload = countdownVars.map((varName, i) => ({
+        jsonrpc: "2.0",
+        method: "PlcProgram.Read",
+        params: {
+            var: `${DB_NAME}.${varName}`,
+            mode: "simple"
+        },
+        id: i + 1
+    }));
+
+    $.ajax({
+        url: CPU_ENDPOINT,
+        type: "POST",
+        contentType: "application/json",
+        headers: sessionToken ? { "X-Auth-Token": sessionToken } : {},
+        data: JSON.stringify(batchPayload),
+        timeout: 5000,
+        success: function(responses) {
+            if (!Array.isArray(responses) || responses.length !== countdownVars.length) {
+                countdownUnavailable();
+                return;
+            }
+            const values = [];
+            for (const item of responses) {
+                if (!item || item.error) {
+                    countdownUnavailable(item && item.error);
+                    return;
+                }
+                values.push(Number(item.result));
+            }
+            // Validación estricta: enteros no negativos (Int con signo en el PLC)
+            if (!values.every(Number.isFinite) || values.some(v => v < 0)) {
+                countdownUnavailable();
+                return;
+            }
+            renderEmpujeCountdown(values[0], values[1], values[2]);
+        },
+        error: function(xhr, status, err) {
+            countdownUnavailable({ message: `Error de red (${xhr.status || status}): ${err}` });
+        }
+    });
+}
+
+// Variables del empuje no disponibles (aún no creadas en el DB o error de red):
+// indicador en "--:--:--" y log con cooldown para no saturar la consola.
+function countdownUnavailable(error) {
+    renderEmpujeCountdown(null);
+    const now = Date.now();
+    if (now - lastCountdownErrorLogMs >= COUNTDOWN_ERROR_LOG_COOLDOWN_MS) {
+        lastCountdownErrorLogMs = now;
+        logDebug(`No se pudo leer el tiempo restante de empuje${error && error.message ? ": " + error.message : ""}. Verifique las variables ${VAR_EMPUJE_HORAS}/${VAR_EMPUJE_MINUTOS}/${VAR_EMPUJE_SEGUNDOS} en el DB (se reintenta automáticamente).`);
+    }
+}
+
+function renderEmpujeCountdown(horas, minutos, segundos) {
+    const el = document.getElementById("lblEmpuje");
+    if (!el) return;
+
+    if (horas === null) {
+        el.textContent = "--:--:--";
+        return;
+    }
+    const p = (n) => String(n).padStart(2, "0");
+    el.textContent = `${p(horas)}:${p(minutos)}:${p(segundos)}`;
+}
 
 // ========================================================================
 // 10. ESTADOS VISUALES DE INTERFAZ (UI)
@@ -707,6 +855,7 @@ function setDisconnectedUI() {
     document.getElementById("password").disabled = false;
     document.getElementById("tokenInfo").classList.add("hidden");
     document.getElementById("panelMain").classList.add("hidden");
+    renderEmpujeCountdown(null); // Sin PLC no hay tiempo de empuje válido
 }
 
 function toggleSettings() {

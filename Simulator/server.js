@@ -21,11 +21,22 @@ let varActive = 'AlarmBits';
 let varText = 'AlarmString';
 let varTime = 'AlarmTime';
 let varResetFalla = 'Btn_Rst_Falla_Web';
+let varEmpujeHoras = 'Empuje_Rest_Horas';
+let varEmpujeMinutos = 'Empuje_Rest_Minutos';
+let varEmpujeSegundos = 'Empuje_Rest_Segundos';
+let varEmpujeBit = 'Btn_Empuje_Web';
 
 let activeBits = new Array(TOTAL_ALARMS).fill(false); // Boolean state of each alarm
 let alarmTexts = new Array(TOTAL_ALARMS).fill('');    // Text description of each alarm
 let alarmTimes = new Array(TOTAL_ALARMS).fill(null);  // Fecha/hora de activación de cada alarma (objeto DTL)
 let resetFallaBit = false;                            // Bit del pulsador de reset de fallas (escrito por la web)
+let empujeBit = false;                                // Bit del pulsador para forzar el empuje (escrito por la web)
+
+// --- Empuje del horno túnel (solo lectura desde la web) ---
+// Tiempo restante para el próximo empuje, decrementado por el "PLC" cada segundo.
+const CICLO_EMPUJE_S = 10 * 60;              // Período del empuje cíclico simulado: 10 minutos
+let empujeRestanteS = CICLO_EMPUJE_S;        // Segundos restantes
+
 const activeTokens = new Set(); // support multiple concurrent sessions (e.g. manager + alarms page)
 
 // ---------- Helpers de DTL y de estado de alarmas ----------
@@ -66,6 +77,29 @@ function toInternalIndex(plcIndex) {
     }
     return plcIndex - 1;
 }
+
+// ---------- Empuje del horno ----------
+// Ejecuta el empuje (forzado o cíclico) y reinicia el contador al período completo.
+function ejecutarEmpuje(motivo) {
+    empujeRestanteS = CICLO_EMPUJE_S;
+    console.log(`[SIM] ¡EMPUJE EJECUTADO! (${motivo}) El vagón avanza una posición -> ciclo reiniciado a ${fmtSegundos(CICLO_EMPUJE_S)}`);
+}
+
+function fmtSegundos(totalS) {
+    const p = n => String(n).padStart(2, '0');
+    return `${p(Math.floor(totalS / 3600))}:${p(Math.floor((totalS % 3600) / 60))}:${p(totalS % 60)}`;
+}
+
+// Temporizador cíclico del empuje: decrementa 1 s por segundo, como el temporizador
+// del PLC. Al llegar a cero, el horno empuja y el ciclo se reinicia.
+setInterval(() => {
+    if (empujeRestanteS > 0) {
+        empujeRestanteS--;
+        if (empujeRestanteS === 0) {
+            ejecutarEmpuje('empuje cíclico');
+        }
+    }
+}, 1000);
 
 // Pre-populate some example alarms on startup
 setAlarmBit(0, true);
@@ -142,6 +176,18 @@ function handleSingleRpc(req, body) {
                 } else if (varInfo.name === varResetFalla) {
                     if (varInfo.index !== null) throw new Error('Btn_Rst_Falla_Web es un Bool escalar (sin índice)');
                     reply.result = resetFallaBit;
+                } else if (varInfo.name === varEmpujeHoras) {
+                    if (varInfo.index !== null) throw new Error(`${varEmpujeHoras} es un entero escalar (sin índice)`);
+                    reply.result = Math.floor(empujeRestanteS / 3600);
+                } else if (varInfo.name === varEmpujeMinutos) {
+                    if (varInfo.index !== null) throw new Error(`${varEmpujeMinutos} es un entero escalar (sin índice)`);
+                    reply.result = Math.floor((empujeRestanteS % 3600) / 60);
+                } else if (varInfo.name === varEmpujeSegundos) {
+                    if (varInfo.index !== null) throw new Error(`${varEmpujeSegundos} es un entero escalar (sin índice)`);
+                    reply.result = empujeRestanteS % 60;
+                } else if (varInfo.name === varEmpujeBit) {
+                    if (varInfo.index !== null) throw new Error('Btn_Empuje_Web es un Bool escalar (sin índice)');
+                    reply.result = empujeBit;
                 } else {
                     throw new Error('Variable not supported in simulator');
                 }
@@ -156,6 +202,15 @@ function handleSingleRpc(req, body) {
                     reply.result = { success: true };
                 } else if (varInfo.name === varActive && varInfo.index !== null) {
                     setAlarmBit(toInternalIndex(varInfo.index), params.value);
+                    reply.result = { success: true };
+                } else if (varInfo.name === varEmpujeBit && varInfo.index === null) {
+                    const newValue = Boolean(params.value);
+                    if (newValue && !empujeBit) {
+                        // Flanco de subida: el PLC adelanta el empuje del vagón
+                        ejecutarEmpuje('empuje forzado desde la web');
+                    }
+                    empujeBit = newValue;
+                    console.log(`[SIM] Btn_Empuje_Web = ${newValue}`);
                     reply.result = { success: true };
                 } else if (varInfo.name === varResetFalla && varInfo.index === null) {
                     const newValue = Boolean(params.value);
@@ -225,13 +280,28 @@ app.get('/debug/armAlarms', (req, res) => {
     res.send('Alarmas de ejemplo re-armadas (posiciones internas 0, 5 y 12 -> slots 1, 6 y 13 de la web)');
 });
 
+// Fijar el tiempo restante de empuje directamente (para pruebas rápidas del countdown)
+app.get('/debug/setEmpuje', (req, res) => {
+    const h = Number(req.query.h) || 0;
+    const m = Number(req.query.m) || 0;
+    const s = Number(req.query.s) || 0;
+    if (h < 0 || h > 23 || m < 0 || m > 59 || s < 0 || s > 59) {
+        return res.status(400).send('Valores fuera de rango (h 0-23, m/s 0-59)');
+    }
+    empujeRestanteS = h * 3600 + m * 60 + s;
+    res.send(`Tiempo restante de empuje fijado a ${fmtSegundos(empujeRestanteS)}`);
+});
+
 // ---------- Simulator configuration endpoints ----------
 app.get('/', (req, res) => {
     res.redirect('/manager.html');
 });
 
 app.get('/api/config', (req, res) => {
-    res.json({ dbName, varActive, varText, varTime, varResetFalla });
+    res.json({
+        dbName, varActive, varText, varTime, varResetFalla,
+        varEmpujeHoras, varEmpujeMinutos, varEmpujeSegundos, varEmpujeBit
+    });
 });
 
 app.post('/api/config', (req, res) => {

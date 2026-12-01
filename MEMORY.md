@@ -46,6 +46,8 @@ Para que la Web API funcione correctamente con la aplicación web:
      - `AlarmBits`: `Array[1..64] of Bool` (Lectura cíclica en lote de los 64 bits de estado de alarma).
      - `AlarmString`: `Array[1..64] of String[40]` (Descripciones textuales de las alarmas, lectura al iniciar y escritura bajo demanda).
      - `AlarmTime`: `Array[1..64] of DTL` (Fecha y hora REAL de activación de cada alarma; el PLC la estampa en el flanco de subida y la web solo la lee. La columna "Fecha y hora" de la web se alimenta de este arreglo).
+     - `Empuje_Rest_Horas`, `Empuje_Rest_Minutos`, `Empuje_Rest_Segundos`: `Int` de solo lectura (tiempo restante para el próximo empuje del vagón del horno túnel; el PLC los decrementa cíclicamente y la web los muestra en el indicador flotante "Próximo empuje").
+     - `Btn_Rst_Falla_Web` y `Btn_Empuje_Web`: `Bool` escritos por la web como pulso momentáneo (500 ms en TRUE); el PLC debe consumirlos POR FLANCO (R_TRIG). `Btn_Empuje_Web` adelanta el empuje del vagón cuando el operador lo considera necesario (p. ej. tras perder el conteo por falla eléctrica).
    - **Atributos obligatorios en TIA Portal:** Marcar casillas `Accessible from HMI/OPC UA/Web API` y `Writable from HMI/OPC UA/Web API`.
 
 ---
@@ -77,3 +79,6 @@ Para que la Web API funcione correctamente con la aplicación web:
    - Un `DTL` leído con `PlcProgram.Read` (modo `simple`) viaja como objeto JSON: `{ "YEAR": 2025, "MONTH": 5, "DAY": 17, "WEEKDAY": 7, "HOUR": 14, "MINUTE": 30, "SECOND": 45, "NANOSECOND": 0 }` (mes 1-12; `WEEKDAY`: 1 = domingo; `NANOSECOND` en nanosegundos).
    - En el simulador (`Simulator/server.js`) la función `nowDtl()` genera ese mismo objeto con la hora local, y `setAlarmBit()` estampa `AlarmTime[i]` en el flanco de subida de cada alarma (TRUE sobre TRUE no regenera la estampa; re-activación sí).
    - La web convierte el DTL con `parseDtl()` y lo formatea como `dd/mm/aa - HH:MM:SS` con `formatDtl()`. Si el DTL no puede leerse, usa la hora local de detección como respaldo (cooldown de reintento: 15 s).
+5. **Patrón de botones pulsadores web (`Btn_*_Web`):**
+   - Toda acción crítica desde la web (reset de fallas, forzar empuje, futuros comandos) usa el mecanismo compartido `sendPlcPulse()` / `releasePlcPulse()` de `WebPage/Alarms/script.js`: confirmación previa (`confirm()`), Write TRUE, espera de 500 ms, Write FALSE con hasta 3 reintentos (nunca dejar el bit pegado en TRUE) y bloqueo anti doble-tap por variable (`activePulses`).
+   - El PLC SIEMPRE consume estos bits por flanco (R_TRIG); un pulso = una sola acción.
