@@ -54,8 +54,48 @@
         .dot-offline { background-color: #ff4444; }
         .dot-connecting { background-color: #ffbb00; animation: blink 1s infinite; }
         @keyframes blink { 50% { opacity: 0.3; } }
-        #btnResetFallas:disabled, #btnForzarEmpuje:disabled { opacity: 0.55; cursor: not-allowed; }
-        #btnResetFallas:active, #btnForzarEmpuje:active { transform: scale(0.94); }
+        #btnResetFallas:disabled, #btnForzarEmpuje:disabled { opacity: 0.45; cursor: not-allowed; }
+        #btnResetFallas:active:not(:disabled), #btnForzarEmpuje:active:not(:disabled) { transform: scale(0.95); }
+        body { padding-bottom: 76px; }
+        .bottom-nav {
+            display: flex;
+            align-items: center;
+            position: fixed;
+            bottom: 0;
+            left: 0;
+            right: 0;
+            padding: 0.55rem 0.5rem;
+            background-color: #252a32;
+            z-index: 1000;
+            will-change: transform;
+            transform: translateZ(0);
+            box-shadow: 0 -2px 8px rgba(0, 0, 0, 0.35);
+            border-top: 1px solid #353b45;
+        }
+        .bottom-nav-item {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            flex-grow: 1;
+            flex-basis: 0;
+            text-align: center;
+            font-size: 0.78rem;
+            color: #f1f5f8;
+            background: transparent;
+            border: none;
+            padding: 4px 6px;
+            margin: 0;
+            cursor: pointer;
+            gap: 4px;
+            transition: color 0.15s ease, transform 0.1s ease;
+        }
+        .bottom-nav-item:hover:not(:disabled) {
+            color: #ffffff;
+        }
+        .bottom-nav-item.active {
+            color: #d32f2f;
+        }
         .service-scroll {
             max-height: 450px;
             overflow-y: auto;
@@ -150,28 +190,10 @@
             </table>
         </div>
 
-        <!-- Botón flotante pulsador para FORZAR el empuje del vagón (visible solo con
-             sesión activa, porque vive dentro de panelMain). Acción crítica: el PLC
-             adelanta el empuje al recibir el flanco. Apilado sobre el botón de reset. -->
-        <button id="btnForzarEmpuje" type="button" onclick="pulseForzarEmpuje()" title="Forzar empuje (pulso al PLC)" style="position: fixed; bottom: 124px; right: 16px; z-index: 1000; width: 44px; height: 44px; padding: 0; border-radius: 50%; display: flex; align-items: center; justify-content: center; background-color: #2f6fdb; border: 2px solid #1e4fa8; color: #ffffff; box-shadow: 0 2px 8px rgba(0,0,0,0.4);">
-            <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <polygon points="13 19 22 12 13 5"></polygon>
-                <polygon points="2 19 11 12 2 5"></polygon>
-            </svg>
-        </button>
-
-        <!-- Botón flotante pulsador de reset de fallas (visible solo con sesión activa,
-             porque vive dentro de panelMain). Envía un pulso momentáneo al PLC. -->
-        <button id="btnResetFallas" type="button" onclick="pulseResetFalla()" title="Reset de fallas (pulso al PLC)" style="position: fixed; bottom: 70px; right: 16px; z-index: 1000; width: 44px; height: 44px; padding: 0; border-radius: 50%; display: flex; align-items: center; justify-content: center; background-color: #d9822b; border: 2px solid #b5661a; color: #ffffff; box-shadow: 0 2px 8px rgba(0,0,0,0.4);">
-            <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <polyline points="1 4 1 10 7 10"></polyline>
-                <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path>
-            </svg>
-        </button>
     </section>
 
-    <!-- Indicador flotante del tiempo restante para el próximo empuje (esquina inferior izquierda) -->
-    <div style="position: fixed; bottom: 16px; left: 16px; z-index: 1000; display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 6px; background: rgba(0, 0, 0, 0.55); color: #eee; font-size: 0.8em; backdrop-filter: blur(4px);">
+    <!-- Indicador flotante del tiempo restante para el próximo empuje (esquina inferior izquierda, sobre la navbar) -->
+    <div style="position: fixed; bottom: 90px; left: 16px; z-index: 1000; display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 6px; background: rgba(0, 0, 0, 0.55); color: #eee; font-size: 0.8em; backdrop-filter: blur(4px);">
         <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M5 22h14"></path>
             <path d="M5 2h14"></path>
@@ -181,13 +203,32 @@
         <span>Próximo empuje: <strong id="lblEmpuje">--:--:--</strong></span>
     </div>
 
-    <!-- Botón flotante de configuración / sesión -->
-    <button id="btnSettings" type="button" onclick="toggleSettings()" title="Acceso y sesión" style="position: fixed; bottom: 16px; right: 16px; z-index: 1000; width: 44px; height: 44px; padding: 0; border-radius: 50%; font-size: 1.2em; display: flex; align-items: center; justify-content: center; box-shadow: 0 2px 8px rgba(0,0,0,0.4);">
-        <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="12" cy="12" r="3"></circle>
-            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
-        </svg>
-    </button>
+    <!-- Barra de navegación inferior estilo app -->
+    <nav class="bottom-nav" aria-label="Acciones rápidas">
+        <button id="btnForzarEmpuje" class="bottom-nav-item" type="button" onclick="pulseForzarEmpuje()" title="Forzar empuje (pulso al PLC)">
+            <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polygon points="13 19 22 12 13 5"></polygon>
+                <polygon points="2 19 11 12 2 5"></polygon>
+            </svg>
+            <span>Forzar empuje</span>
+        </button>
+
+        <button id="btnResetFallas" class="bottom-nav-item" type="button" onclick="pulseResetFalla()" title="Reset de fallas (pulso al PLC)">
+            <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="1 4 1 10 7 10"></polyline>
+                <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path>
+            </svg>
+            <span>Reset fallas</span>
+        </button>
+
+        <button id="btnSettings" class="bottom-nav-item" type="button" onclick="toggleSettings()" title="Acceso y sesión">
+            <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="3"></circle>
+                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+            </svg>
+            <span>Conexión</span>
+        </button>
+    </nav>
 
     <!-- Scripts locales (100% autónomos en el PLC, sin necesidad de Internet) -->
     <script src="jquery-3.7.1.min.js"></script>
