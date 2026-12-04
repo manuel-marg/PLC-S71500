@@ -60,6 +60,7 @@ const VAR_TIME_ALARMS   = "AlarmTime";
 const VAR_RESET_FAULT   = "Btn_Rst_Falla_Web";
 const VAR_SILENCIO_ALARM = "Btn_Silencio_Alarm_Web";
 const RESET_PULSE_MS    = 500;
+let hayDatosValidos     = false; // true tras la primera lectura válida de AlarmBits
 
 // --- EMPUJE DEL HORNO TÚNEL ---
 // Tiempo restante para el próximo empuje del vagón: 3 enteros en el DB que el PLC
@@ -250,6 +251,7 @@ function setCommsDownUI() {
     document.getElementById("connStatus").innerHTML = '<span class="status-dot dot-offline"></span>Sin comunicación con el PLC';
 
     document.getElementById("commsDownBanner").classList.remove("hidden");
+    document.getElementById("loadingAlarmsBanner").classList.add("hidden");
     document.getElementById("noAlarmsBanner").classList.add("hidden");
     document.getElementById("tblActiveAlarms").classList.add("hidden");
 
@@ -298,11 +300,17 @@ function loginWithCredentials(user, pass, isAutomatic = false) {
             logDebug(`Fallo de autenticación: ${error.message || "Error desconocido"}`);
 
             if (isAutomatic) {
-                // Si falló el auto-login, mostrar el formulario manual con aviso explicativo
+                const esperaMs = 5000;
                 document.getElementById("connectingBanner").className = "badge badge-danger";
-                document.getElementById("connectingBanner").textContent = 
-                    "No se pudo iniciar sesión automáticamente. Verifique credenciales o conexión y reintente manualmente.";
+                document.getElementById("connectingBanner").textContent =
+                    `No se pudo iniciar sesión automáticamente. Reintentando en ${esperaMs / 1000} s...`;
+                document.getElementById("connectingBanner").classList.remove("hidden");
                 setDisconnectedUI();
+                setTimeout(function() {
+                    if (!sessionToken && !isAuthenticating) {
+                        loginWithCredentials(DEFAULT_USER, DEFAULT_PASSWORD, true);
+                    }
+                }, esperaMs);
             } else {
                 Notiflix.Notify.failure(`Fallo de inicio de sesión: ${error.message || "Verifique credenciales y permisos en TIA Portal"}`);
                 setDisconnectedUI();
@@ -536,6 +544,7 @@ function loadAlarmTimes(indices, callbackDone = null) {
             if (parsedCount > 0) {
                 logDebug(`Se leyeron ${parsedCount}/${targets.length} fechas de activación (AlarmTime) correctamente.`);
             } else if (sampleInvalid !== null) {
+                lastTimesReadErrorMs = Date.now();
                 logDebug(`[DIAGNÓSTICO] AlarmTime leído pero sin fecha válida (ej. índice ${sampleInvalid.index}: ${JSON.stringify(sampleInvalid.raw)}).`);
             }
             if (callbackDone) callbackDone(true);
@@ -553,8 +562,11 @@ function loadAlarmTimes(indices, callbackDone = null) {
 // ========================================================================
 // 7. LECTURA DE ESTADOS DE ALARMAS (Array[1..64] of Bool)
 // ========================================================================
-function readAlarmsStatus() {
-    if (!sessionToken) return;
+function readAlarmsStatus(onDone = null) {
+    if (!sessionToken) {
+        if (onDone) onDone();
+        return;
+    }
 
     readArrayBatch(
         VAR_ACTIVE_ALARMS,
@@ -588,7 +600,9 @@ function readAlarmsStatus() {
             const cooldownTiempoVencido = (Date.now() - lastTimesReadErrorMs) >= TIME_RELOAD_COOLDOWN_MS;
 
             const renderNow = function() {
+                hayDatosValidos = true;
                 renderActiveAlarms(activeBits, timeStr);
+                if (onDone) onDone();
             };
 
             if (activosSinTexto && cooldownTextosVencido) {
@@ -609,7 +623,19 @@ function readAlarmsStatus() {
         },
         function(error, esFallaComms) {
             if (esFallaComms) registrarFallaComms("lectura de estados de alarmas");
+            if (!hayDatosValidos && !esFallaComms) {
+                document.getElementById("loadingAlarmsBanner").classList.add("hidden");
+                const badge = document.getElementById("alarmCountBadge");
+                badge.className = "badge badge-warning";
+                document.getElementById("alarmCountText").textContent = "Sin datos";
+                const banner = document.getElementById("noAlarmsBanner");
+                banner.className = "badge badge-warning";
+                banner.textContent = "Sin datos de alarmas: no se pudo leer AlarmBits. Verifique la variable en el DB.";
+                banner.classList.remove("hidden");
+                document.getElementById("tblActiveAlarms").classList.add("hidden");
+            }
             logDebug(`Error leyendo estados de alarmas: ${error.message}`);
+            if (onDone) onDone();
         }
     );
 }
@@ -672,9 +698,11 @@ function renderActiveAlarms(activeBits, timeStr) {
 
     let badge = document.getElementById("alarmCountBadge");
     let countText = document.getElementById("alarmCountText");
+    let loadingBanner = document.getElementById("loadingAlarmsBanner");
     let noAlarmsBanner = document.getElementById("noAlarmsBanner");
     let tbl = document.getElementById("tblActiveAlarms");
 
+    if (loadingBanner) loadingBanner.classList.add("hidden");
     badge.title = "Alarmas activas";
 
     if (activeCount > 0) {
@@ -685,6 +713,8 @@ function renderActiveAlarms(activeBits, timeStr) {
     } else {
         badge.className = "badge badge-success";
         countText.textContent = "0 Alarmas Activas";
+        noAlarmsBanner.className = "badge badge-success";
+        noAlarmsBanner.textContent = "Todo Normal: No hay ninguna alarma activa en el proceso.";
         noAlarmsBanner.classList.remove("hidden");
         tbl.classList.add("hidden");
     }
@@ -694,14 +724,21 @@ function renderActiveAlarms(activeBits, timeStr) {
 // ========================================================================
 // 8. CONTROL DE POLLING CÍCLICO
 // ========================================================================
+let pollingInFlight = false;
 function startPolling() {
     stopPolling();
     isPollingActive = true;
+    pollingInFlight = false;
     pollingTimer = setInterval(function() {
-        if (sessionToken) {
-            readAlarmsStatus();
-            readEmpujeCountdown();
-        }
+        if (!sessionToken || pollingInFlight) return;
+        pollingInFlight = true;
+        let pending = 2;
+        const onDone = function() {
+            pending--;
+            if (pending <= 0) pollingInFlight = false;
+        };
+        readAlarmsStatus(onDone);
+        readEmpujeCountdown(onDone);
     }, POLLING_INTERVAL_MS);
 }
 
@@ -764,33 +801,47 @@ function sendPlcPulse(varName, cfg) {
         return;
     }
 
-    Notiflix.Confirm.show(
-        "Confirmar acción",
-        cfg.confirmMsg,
-        "Sí, ejecutar",
-        "Cancelar",
-        function() {
-            if (activePulses[varName]) return;
-            activePulses[varName] = true;
-            setPulseButtonState(cfg.btnId, true, cfg.activeTitle);
-            logDebug(cfg.startLog);
+    const ejecutarPulso = function() {
+        if (activePulses[varName]) return;
+        activePulses[varName] = true;
+        setPulseButtonState(cfg.btnId, true, cfg.activeTitle);
+        logDebug(cfg.startLog);
 
-            writePlcBool(varName, true, function() {
-                logDebug(cfg.activatedLog);
-                setTimeout(function() {
-                    releasePlcPulse(varName, cfg, 0);
-                }, RESET_PULSE_MS);
-            }, function(error) {
-                activePulses[varName] = false;
-                setPulseButtonState(cfg.btnId, false, cfg.idleTitle);
-                logDebug(cfg.activateErrorLog + (error.message || error) + ". No se envió ningún pulso.");
-                Notiflix.Report.failure("Error al enviar pulso", cfg.activateErrorAlert + "\n" + (error.message || "Error desconocido"), "Cerrar");
-            });
-        },
-        function() {
-            logDebug(cfg.cancelLog);
-        }
-    );
+        writePlcBool(varName, true, function() {
+            logDebug(cfg.activatedLog);
+            setTimeout(function() {
+                releasePlcPulse(varName, cfg, 0);
+            }, RESET_PULSE_MS);
+        }, function(error) {
+            const estadoDesconocido = !error || !error.code || error.code === 0 || error.code >= 500;
+            if (estadoDesconocido) {
+                logDebug(cfg.activateErrorLog + (error.message || error) + ". Estado del bit desconocido; enviando FALSE de seguridad...");
+                releasePlcPulse(varName, cfg, 0);
+                Notiflix.Report.warning("Pulso no confirmado",
+                    "No se pudo confirmar la activación. Se envió FALSE de seguridad.\nReintente la acción.", "Cerrar");
+                return;
+            }
+            activePulses[varName] = false;
+            setPulseButtonState(cfg.btnId, false, cfg.idleTitle);
+            logDebug(cfg.activateErrorLog + (error.message || error) + ". No se envió ningún pulso.");
+            Notiflix.Report.failure("Error al enviar pulso", cfg.activateErrorAlert + "\n" + (error.message || "Error desconocido"), "Cerrar");
+        });
+    };
+
+    if (cfg.confirmMsg) {
+        Notiflix.Confirm.show(
+            "Confirmar acción",
+            cfg.confirmMsg,
+            "Sí, ejecutar",
+            "Cancelar",
+            ejecutarPulso,
+            function() {
+                logDebug(cfg.cancelLog);
+            }
+        );
+    } else {
+        ejecutarPulso();
+    }
 }
 
 // Devuelve el bit a FALSE. Es la parte crítica: nunca dejarlo pegado en TRUE,
@@ -890,8 +941,11 @@ function pulseForzarEmpuje() {
 // Lectura por lote (batch) de los 3 enteros que el PLC decrementa cíclicamente.
 // La web SOLO los lee: el ajuste del tiempo de empuje se hace desde la pantalla
 // del PLC, no desde aquí.
-function readEmpujeCountdown() {
-    if (!sessionToken) return;
+function readEmpujeCountdown(onDone = null) {
+    if (!sessionToken) {
+        if (onDone) try { onDone(); } catch (e) {}
+        return;
+    }
 
     const countdownVars = [VAR_EMPUJE_HORAS, VAR_EMPUJE_MINUTOS, VAR_EMPUJE_SEGUNDOS];
     const batchPayload = countdownVars.map((varName, i) => ({
@@ -976,6 +1030,9 @@ function readEmpujeCountdown() {
             }
             registrarFallaComms("lectura del tiempo de empuje");
             countdownUnavailable({ message: `Error de red (${xhr.status || status}): ${err}` });
+        },
+        complete: function() {
+            if (onDone) try { onDone(); } catch (e) {}
         }
     });
 }
@@ -1007,15 +1064,20 @@ function renderEmpujeCountdown(horas, minutos, segundos) {
 // 10. ESTADOS VISUALES DE INTERFAZ (UI)
 // ========================================================================
 function setConnectingUI(user) {
+    const safeUser = escapeHtml(user);
+    const banner = document.getElementById("connectingBanner");
+    banner.className = "badge badge-warning";
+    banner.textContent = "Iniciando sesión con el PLC... Espere un momento.";
+    banner.classList.remove("hidden");
     document.getElementById("connStatus").className = "badge badge-warning";
-    document.getElementById("connStatus").innerHTML = `<span class="status-dot dot-connecting"></span>Conectando (${user})...`;
-    document.getElementById("connectingBanner").classList.remove("hidden");
+    document.getElementById("connStatus").innerHTML = `<span class="status-dot dot-connecting"></span>Conectando (${safeUser})...`;
 }
 
 function setConnectedUI(user) {
+    const safeUser = escapeHtml(user);
     document.getElementById("connectingBanner").classList.add("hidden");
     document.getElementById("connStatus").className = "badge badge-success";
-    document.getElementById("connStatus").innerHTML = `<span class="status-dot dot-online"></span>Conectado (${user})`;
+    document.getElementById("connStatus").innerHTML = `<span class="status-dot dot-online"></span>Conectado (${safeUser})`;
 
     // Restaurar el estado de comunicación y los controles críticos
     // (llamado tanto al iniciar sesión como al recuperarse de una desconexión)
@@ -1026,7 +1088,7 @@ function setConnectedUI(user) {
     // Configurar sección de login/sesión
     document.getElementById("loginSection").classList.add("hidden");
     document.getElementById("detailsLogin").setAttribute("open", "true"); // Listo para cuando se abra con la tuerca
-    document.getElementById("summaryLogin").innerHTML = `<small>Sesión activa: <strong>${user}</strong> (clic para cambiar usuario o cerrar sesión)</small>`;
+    document.getElementById("summaryLogin").innerHTML = `<small>Sesión activa: <strong>${safeUser}</strong> (clic para cambiar usuario o cerrar sesión)</small>`;
     document.getElementById("btnLogin").classList.add("hidden");
     document.getElementById("btnLogout").classList.remove("hidden");
     document.getElementById("username").disabled = true;
@@ -1046,7 +1108,13 @@ function setDisconnectedUI() {
     // Reset de la máquina de estado de comunicación (desconexión manual del operador)
     consecutiveCommsFails = 0;
     isCommsDown = false;
+    hayDatosValidos = false;
     document.getElementById("commsDownBanner").classList.add("hidden");
+    document.getElementById("loadingAlarmsBanner").classList.remove("hidden");
+    document.getElementById("noAlarmsBanner").classList.add("hidden");
+    document.getElementById("tblActiveAlarms").classList.add("hidden");
+    document.getElementById("alarmCountBadge").className = "badge badge-muted";
+    document.getElementById("alarmCountText").textContent = "Cargando...";
     document.getElementById("connStatus").className = "badge badge-muted";
     document.getElementById("connStatus").innerHTML = '<span class="status-dot dot-offline"></span>Desconectado';
     document.getElementById("loginSection").classList.remove("hidden");

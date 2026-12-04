@@ -40,7 +40,25 @@
             gap: 10px;
         }
         .text-center { text-align: center; }
-        .hidden { display: none; }
+        .hidden { display: none !important; }
+        .alarms-loader-box {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 40px 16px;
+        }
+        .loader {
+            border: 6px solid rgba(255, 255, 255, 0.15);
+            border-top: 6px solid #ffffff;
+            border-radius: 50%;
+            width: 44px;
+            height: 44px;
+            animation: spin 1s linear infinite;
+        }
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
         table { width: 100%; }
         td, th { vertical-align: middle; }
         .status-dot {
@@ -161,18 +179,23 @@
         <div class="flex-between" style="margin-bottom: 14px;">
             <h3 style="margin: 0;">Alarmas</h3>
             <div>
-                <span id="alarmCountBadge" class="badge badge-success" style="display: inline-flex; align-items: center; gap: 6px;">
+                <span id="alarmCountBadge" class="badge badge-muted" style="display: inline-flex; align-items: center; gap: 6px;">
                     <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                         <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"></path>
                         <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"></path>
                     </svg>
-                    <span id="alarmCountText">0 Alarmas Activas</span>
+                    <span id="alarmCountText">Cargando...</span>
                 </span>
             </div>
         </div>
 
-        <!-- Mensaje cuando NO hay alarmas -->
-        <div id="noAlarmsBanner" class="badge badge-success" style="padding: 15px; text-align: center; margin-bottom: 15px;">
+        <!-- Loader centrado hasta que llegue la primera lectura completa de alarmas -->
+        <div id="loadingAlarmsBanner" class="alarms-loader-box" role="status" aria-label="Cargando estado de alarmas">
+            <div class="loader"></div>
+        </div>
+
+        <!-- Mensaje cuando NO hay alarmas (oculto hasta la primera lectura válida del PLC) -->
+        <div id="noAlarmsBanner" class="badge badge-success hidden" style="padding: 15px; text-align: center; margin-bottom: 15px;">
             Todo Normal: No hay ninguna alarma activa en el proceso.
         </div>
 
