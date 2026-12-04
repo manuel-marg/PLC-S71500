@@ -58,6 +58,7 @@ const VAR_TIME_ALARMS   = "AlarmTime";
 // La web lo escribe como pulso momentáneo: TRUE durante RESET_PULSE_MS y luego FALSE.
 // El PLC debe consumirlo POR FLANCO (R_TRIG) para que un pulso = un solo reset.
 const VAR_RESET_FAULT   = "Btn_Rst_Falla_Web";
+const VAR_SILENCIO_ALARM = "Btn_Silencio_Alarm_Web";
 const RESET_PULSE_MS    = 500;
 
 // --- EMPUJE DEL HORNO TÚNEL ---
@@ -254,6 +255,7 @@ function setCommsDownUI() {
 
     // Controles críticos fuera de servicio hasta que la comunicación se restablezca
     setPulseButtonState("btnResetFallas", true, "Sin comunicación con el PLC");
+    setPulseButtonState("btnSilencioAlarm", true, "Sin comunicación con el PLC");
     setPulseButtonState("btnForzarEmpuje", true, "Sin comunicación con el PLC");
     renderEmpujeCountdown(null);
 }
@@ -520,10 +522,22 @@ function loadAlarmTimes(indices, callbackDone = null) {
         VAR_TIME_ALARMS,
         function(values, internalIndices) {
             const targets = internalIndices || values.map((_, i) => i);
+            let parsedCount = 0;
+            let sampleInvalid = null;
             for (let pos = 0; pos < targets.length; pos++) {
-                alarmPlcTimes[targets[pos]] = parseDtl(values[pos]);
+                const parsed = parseDtl(values[pos]);
+                alarmPlcTimes[targets[pos]] = parsed;
+                if (parsed) {
+                    parsedCount++;
+                } else if (sampleInvalid === null) {
+                    sampleInvalid = { index: targets[pos] + 1, raw: values[pos] };
+                }
             }
-            logDebug(`Se leyeron ${targets.length} fechas de activación (AlarmTime) correctamente.`);
+            if (parsedCount > 0) {
+                logDebug(`Se leyeron ${parsedCount}/${targets.length} fechas de activación (AlarmTime) correctamente.`);
+            } else if (sampleInvalid !== null) {
+                logDebug(`[DIAGNÓSTICO] AlarmTime leído pero sin fecha válida (ej. índice ${sampleInvalid.index}: ${JSON.stringify(sampleInvalid.raw)}).`);
+            }
             if (callbackDone) callbackDone(true);
         },
         function(error) {
@@ -827,6 +841,24 @@ function pulseResetFalla() {
     });
 }
 
+// --- Pulsador: SILENCIAR sirena de alarma (Btn_Silencio_Alarm_Web) ---
+function pulseSilencioAlarm() {
+    sendPlcPulse(VAR_SILENCIO_ALARM, {
+        btnId: "btnSilencioAlarm",
+        idleTitle: "Silenciar sirena de alarma (pulso al PLC)",
+        activeTitle: "Silenciando sirena...",
+        confirmMsg: null, // Acción rápida sin confirmación modal
+        cancelLog: "Silencio de alarma cancelado.",
+        startLog: "[SILENCIO] Pulso de silencio: Btn_Silencio_Alarm_Web = TRUE...",
+        activatedLog: `[SILENCIO] Bit activado. Volviendo a FALSE en ${RESET_PULSE_MS} ms...`,
+        activateErrorLog: "[SILENCIO] ERROR al activar el bit: ",
+        activateErrorAlert: "No se pudo enviar el pulso de silencio al PLC.",
+        releasedLog: "[SILENCIO] Pulso completado (bit de vuelta a FALSE).",
+        releaseFailLog: "[SILENCIO] ¡ATENCIÓN! No se pudo devolver Btn_Silencio_Alarm_Web a FALSE tras varios intentos. Verifique el estado del bit en el DB.",
+        releaseFailAlert: "El pulso se envió pero no se pudo confirmar la desactivación del bit.\nVerifique el estado de Btn_Silencio_Alarm_Web en el PLC."
+    });
+}
+
 // --- Pulsador: FORZAR EMPUJE del vagón (Btn_Empuje_Web) ---
 // El operador lo usa cuando evalúa que el vagón ya tuvo suficiente tiempo de
 // cocción y conviene adelantar el empuje (p.ej. tras perder el conteo por una
@@ -989,6 +1021,7 @@ function setConnectedUI(user) {
     // (llamado tanto al iniciar sesión como al recuperarse de una desconexión)
     document.getElementById("commsDownBanner").classList.add("hidden");
     setPulseButtonState("btnResetFallas", false, "Reset de fallas (pulso al PLC)");
+    setPulseButtonState("btnSilencioAlarm", false, "Silenciar sirena de alarma (pulso al PLC)");
     setPulseButtonState("btnForzarEmpuje", false, "Forzar empuje (pulso al PLC)");
     // Configurar sección de login/sesión
     document.getElementById("loginSection").classList.add("hidden");
