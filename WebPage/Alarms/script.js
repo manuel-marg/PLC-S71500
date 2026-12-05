@@ -787,7 +787,7 @@ function renderActiveAlarms(activeBits, timeStr) {
     for (const item of activeList) {
         let row = document.createElement("tr");
         row.innerHTML = `
-            <td><small>${escapeHtml(item.time)}</small></td>
+            <td><small>${item.time}</small></td>
             <td>${escapeHtml(item.desc)}</td>
         `;
         tbody.appendChild(row);
