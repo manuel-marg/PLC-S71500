@@ -488,26 +488,36 @@ function loadAlarmTexts(forceReloadUI = false, callbackDone = null) {
 function parseDtl(value) {
     if (!value) return null;
 
+    let dt = null;
     if (typeof value === "object") {
-        const num = (key) => {
-            const k = Object.keys(value).find(kk => kk.toLowerCase() === key);
+        const num = (...keys) => {
+            const k = Object.keys(value).find(kk => keys.includes(kk.toLowerCase()));
             return k ? Number(value[k]) : NaN;
         };
         const y = num("year"), mo = num("month"), d = num("day");
         if (!isFinite(y) || !isFinite(mo) || !isFinite(d) || y <= 0 || mo < 1 || mo > 12 || d < 1 || d > 31) return null;
-        const dt = new Date(y, mo - 1, d, num("hour") || 0, num("minute") || 0, num("second") || 0);
-        if (dt.getFullYear() !== y || dt.getMonth() !== mo - 1 || dt.getDate() !== d) return null;
-        return dt;
-    }
-
-    if (typeof value === "string") {
+        const h = num("hour", "hours") || 0;
+        const mi = num("minute", "minutes") || 0;
+        const s = num("second", "seconds") || 0;
+        const candidate = new Date(y, mo - 1, d, h, mi, s);
+        if (candidate.getFullYear() !== y || candidate.getMonth() !== mo - 1 || candidate.getDate() !== d) return null;
+        dt = candidate;
+    } else if (typeof value === "string") {
         const m = value.match(/(\d{4})-(\d{2})-(\d{2})[T\- ](\d{2}):(\d{2}):(\d{2})/);
-        if (m) return new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]);
-        const parsed = new Date(value);
-        return isNaN(parsed.getTime()) ? null : parsed;
+        if (m) {
+            dt = new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]);
+        } else {
+            const parsed = new Date(value);
+            dt = isNaN(parsed.getTime()) ? null : parsed;
+        }
     }
 
-    return null;
+    // Valor inicial por defecto en TIA Portal (DTL#1970-01-01-00:00:00) = aún sin estampar
+    if (dt && dt.getFullYear() === 1970 && dt.getMonth() === 0 && dt.getDate() === 1 &&
+        dt.getHours() === 0 && dt.getMinutes() === 0 && dt.getSeconds() === 0) {
+        return null;
+    }
+    return dt;
 }
 
 // Formato compacto para la columna "Fecha y hora": dd/mm/aa - HH:MM:SS (24 h)
@@ -516,6 +526,90 @@ function formatDtl(date) {
     const p = (n) => String(n).padStart(2, "0");
     return `${p(date.getDate())}/${p(date.getMonth() + 1)}/${String(date.getFullYear()).slice(2)}` +
            ` - ${p(date.getHours())}:${p(date.getMinutes())}:${p(date.getSeconds())}`;
+}
+
+// Lectura alternativa por subcampos elementales del DTL (.YEAR, .MONTH, .DAY,
+// .HOUR, .MINUTE, .SECOND) para CPUs Siemens donde PlcProgram.Read no admite
+// leer el struct DTL padre directamente.
+function readAlarmTimeFields(targetIndices, callbackDone = null) {
+    const indices = (Array.isArray(targetIndices) && targetIndices.length > 0)
+        ? targetIndices
+        : Array.from({ length: TOTAL_ALARMS }, (_, i) => i);
+    const fields = ["YEAR", "MONTH", "DAY", "HOUR", "MINUTE", "SECOND"];
+    const batchPayload = [];
+
+    indices.forEach((internalIdx, pos) => {
+        const plcIdx = internalIdx + ARRAY_START_INDEX;
+        fields.forEach((field, fIdx) => {
+            batchPayload.push({
+                jsonrpc: "2.0",
+                method: "PlcProgram.Read",
+                params: {
+                    var: `${DB_NAME}.${VAR_TIME_ALARMS}[${plcIdx}].${field}`,
+                    mode: "simple"
+                },
+                id: pos * fields.length + fIdx + 1
+            });
+        });
+    });
+
+    $.ajax({
+        url: CPU_ENDPOINT,
+        type: "POST",
+        contentType: "application/json",
+        headers: sessionToken ? { "X-Auth-Token": sessionToken } : {},
+        data: JSON.stringify(batchPayload),
+        timeout: 6000,
+        success: function(responses) {
+            if (!Array.isArray(responses)) {
+                lastTimesReadErrorMs = Date.now();
+                logDebug("[DIAGNÓSTICO] Respuesta inválida al leer subcampos de AlarmTime.");
+                if (callbackDone) callbackDone(false);
+                return;
+            }
+            const dtlObjs = indices.map(() => ({}));
+            for (const item of responses) {
+                if (!item || typeof item.id !== "number") continue;
+                if (item.error) {
+                    if (item.error.code === 401) {
+                        manejarSesionExpirada("PlcProgram.Read", null, "error JSON-RPC 401");
+                    } else {
+                        lastTimesReadErrorMs = Date.now();
+                        logDebug(`[DIAGNÓSTICO] Error leyendo subcampo DTL de AlarmTime: ${item.error.message}`);
+                    }
+                    if (callbackDone) callbackDone(false);
+                    return;
+                }
+                const zeroId = item.id - 1;
+                const pos = Math.floor(zeroId / fields.length);
+                const fIdx = zeroId % fields.length;
+                if (dtlObjs[pos]) dtlObjs[pos][fields[fIdx]] = item.result;
+            }
+
+            let parsedCount = 0;
+            for (let pos = 0; pos < indices.length; pos++) {
+                const parsed = parseDtl(dtlObjs[pos]);
+                alarmPlcTimes[indices[pos]] = parsed;
+                if (parsed) parsedCount++;
+            }
+            if (parsedCount > 0) {
+                logDebug(`Se leyeron ${parsedCount}/${indices.length} fechas (AlarmTime por subcampos DTL) correctamente.`);
+            } else {
+                lastTimesReadErrorMs = Date.now();
+                logDebug("[DIAGNÓSTICO] Subcampos DTL de AlarmTime leídos pero sin fecha estampada (ej. 1970-01-01).");
+            }
+            if (callbackDone) callbackDone(parsedCount > 0);
+        },
+        error: function(xhr, status, err) {
+            if (xhr.status === 401) {
+                manejarSesionExpirada("PlcProgram.Read", null, "HTTP 401");
+            } else {
+                lastTimesReadErrorMs = Date.now();
+                logDebug(`No se pudo leer subcampos de AlarmTime (${xhr.status || status}: ${err}).`);
+            }
+            if (callbackDone) callbackDone(false);
+        }
+    });
 }
 
 // Lee del PLC el DTL de activación de las alarmas indicadas (índices internos base 0,
@@ -543,13 +637,18 @@ function loadAlarmTimes(indices, callbackDone = null) {
             }
             if (parsedCount > 0) {
                 logDebug(`Se leyeron ${parsedCount}/${targets.length} fechas de activación (AlarmTime) correctamente.`);
-            } else if (sampleInvalid !== null) {
-                lastTimesReadErrorMs = Date.now();
-                logDebug(`[DIAGNÓSTICO] AlarmTime leído pero sin fecha válida (ej. índice ${sampleInvalid.index}: ${JSON.stringify(sampleInvalid.raw)}).`);
+                if (callbackDone) callbackDone(true);
+            } else {
+                logDebug(`[DIAGNÓSTICO] AlarmTime directo sin fecha válida (${sampleInvalid ? JSON.stringify(sampleInvalid.raw) : "vacío"}). Probando lectura por subcampos DTL...`);
+                readAlarmTimeFields(targets, callbackDone);
             }
-            if (callbackDone) callbackDone(true);
         },
-        function(error) {
+        function(error, esFallaComms) {
+            if (!esFallaComms) {
+                logDebug(`Lectura directa de AlarmTime rechazó el tipo DTL (${error.message}). Leyendo subcampos .YEAR/.MONTH/.DAY/.HOUR/.MINUTE/.SECOND...`);
+                readAlarmTimeFields(targetIndices, callbackDone);
+                return;
+            }
             lastTimesReadErrorMs = Date.now();
             logDebug(`No se pudo leer AlarmTime: ${error.message}. Se usará la hora local de detección como respaldo.`);
             if (callbackDone) callbackDone(false);
@@ -688,7 +787,7 @@ function renderActiveAlarms(activeBits, timeStr) {
     for (const item of activeList) {
         let row = document.createElement("tr");
         row.innerHTML = `
-            <td><small>${item.time}</small></td>
+            <td><small>${escapeHtml(item.time)}</small></td>
             <td>${escapeHtml(item.desc)}</td>
         `;
         tbody.appendChild(row);
